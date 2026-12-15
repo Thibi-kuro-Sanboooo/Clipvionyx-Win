@@ -1,0 +1,121 @@
+#include "tools.hpp"
+#include "../../src/core/assets.hpp"
+#include <objbase.h>
+#include <cstdio>
+using namespace clipvionyx;
+#define CHECK(test)                                                            \
+  if (!(test)) {                                                               \
+    printf("failed at %d\n", __LINE__);                                        \
+    return __LINE__;                                                           \
+  }
+int main() {
+  CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
+  auto root =
+      fs::current_path() / L"media-test" / std::to_wstring(GetTickCount64());
+  auto dir = root / L"data";
+  fs::create_directories(dir);
+  auto path = utf8(dir.native());
+  auto image = dib32(400, 300);
+  image.bytes[44] = 56;
+  const Millis time = 1750000000000;
+  Event event{time, 1, "test", Origin::edited, image};
+  {
+    auto db = std::get<1>(open_store(path));
+    CHECK(db->append(event).index());
+    CHECK(db->append(event).index());
+    CHECK(db->save({0, "test", "name", "text"}).index());
+  }
+  Library files(dir);
+  auto key = files.put(image, time);
+  auto file = files.original(key);
+  auto bytes = load_file(file);
+  CHECK(bytes.size() == image.bytes.size() + 14);
+  atomic_save(file, Bytes{1, 2, 3}, true);
+  CHECK(!open_store(path, &files).index());
+  {
+    auto db = std::get<1>(open_store(path));
+    CHECK(std::get<Image>(std::get<1>(db->read(1)).payload).bytes ==
+          image.bytes);
+  }
+  atomic_save(file, bytes, true);
+  auto store = std::get<1>(open_store(path, &files));
+  CHECK(fs::exists(dir / L"before-v2.db"));
+  CHECK(std::get<1>(store->picture(2)) == key);
+  {
+    auto c = detail::connect(dir / "clipboard.db", SQLITE_OPEN_READONLY);
+    CHECK(detail::scalar(
+              c.get(),
+              "SELECT count(*) FROM content WHERE pixels IS NOT NULL") == 0);
+    CHECK(detail::scalar(c.get(), "PRAGMA user_version") == 2);
+  }
+  auto mini = files.thumb(*store, 1);
+  CHECK(mini.width == 176);
+  auto stash = file;
+  stash += L".hold";
+  fs::rename(file, stash);
+  CHECK(files.thumb(*store, 2).bytes == mini.bytes);
+  CHECK(!store->read(1).index());
+  fs::rename(stash, file);
+  CHECK(store->erase(1).index() && fs::exists(file));
+  CHECK(store->annotate(2, "OCR 日本語").index());
+  CHECK(std::get<1>(store->list(Kind::image, {"日本語"})).size() == 1);
+  Query filter;
+  filter.source = "test";
+  CHECK(std::get<1>(store->list(Kind::image, filter)).size() == 1);
+  filter.since = time + 1;
+  CHECK(std::get<1>(store->list(Kind::image, filter)).empty());
+  CHECK(store->pin(2, true).index());
+  CHECK(store->configure({1, 1, 1, 0, 0}).index());
+  CHECK(!store->append(event).index());
+  CHECK(fs::exists(file));
+  CHECK(std::get<1>(store->snippets({})).size() == 1);
+  backupData(dir, false);
+  backupData(dir, true);
+  for (auto &e : fs::directory_iterator(root))
+    if (e.path().filename().wstring().starts_with(L"Restored-")) {
+      Library copy(e.path() / "data");
+      auto db = std::get<1>(open_store(utf8(copy.dir.native()), &copy));
+      CHECK(std::get<Image>(std::get<1>(db->read(2)).payload).bytes ==
+            image.bytes);
+    }
+  CHECK(store->erase(2).index() && !fs::exists(file) &&
+        fs::is_empty(dir / "thumbnails"));
+  CHECK(store->append(event).index() && fs::exists(file));
+  CHECK(store->clear_history().index() && !fs::exists(file));
+  CHECK(std::get<1>(store->snippets({})).size() == 1);
+  auto prefs = root / "test.txt";
+  atomic_save(root / "test.txt.part", Bytes{0});
+  atomic_save(prefs, Bytes{1}, true);
+  CHECK(load_file(prefs) == Bytes{1});
+  auto png = encode(image, false);
+  auto jpg = encode(image, true);
+  CHECK(jpg[0] == 255 && jpg[1] == 216 && png[0] == 137);
+  auto pic = parse_image(png, Encoding::png);
+  CHECK(pic && raster(*pic).width == 400);
+  auto dangling = files.put(*pic, time);
+  files.recover();
+  CHECK(!fs::exists(files.original(dangling)) && fs::exists(dir / "recovery"));
+  CHECK(transform(image, 0, L"3 4 15 19").height == 19);
+  CHECK(transform(image, 1, L"200 120").width == 200);
+  for (int i = 2; i <= 5; i++)
+    CHECK(transform(image, i, i == 5 ? L"1 2 Test" : L"1 1 100 50").bytes !=
+          image.bytes);
+  CHECK(colorText(L"1, 2, 3").starts_with(L"#010203"));
+  CHECK(colorText(L"#ff0000").ends_with(L"rgb(255, 0, 0)"));
+  for (bool en : {false, true}) {
+    auto canvas = dib32(600, 100);
+    std::fill(canvas.bytes.begin() + 40, canvas.bytes.end(), 255);
+    auto sample = transform(canvas, 5,
+                            en ? L"5 8 SAMPLE TEXT 12345"
+                               : L"5 8 日本語の文字認識試験 12345");
+    try {
+      auto text = recognize(sample, en);
+      printf("OCR %s characters=%zu digits=%d\\n", en ? "en" : "ja",
+             text.size(), int(text.find(L"12345") != text.npos));
+    } catch (...) {
+      printf("OCR %s unavailable\\n", en ? "en" : "ja");
+    }
+  }
+  CoUninitialize();
+  return 0;
+}

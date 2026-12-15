@@ -1,4 +1,10 @@
-#include "clipboard.hpp"
+#include "tools.hpp"
+#include <sstream>
+#include <algorithm>
+#include <array>
+#include <future>
+#include <roapi.h>
+#include "../core/processing.hpp"
 #include <chrono>
 #include <commctrl.h>
 #include <condition_variable>
@@ -20,10 +26,15 @@ class Worker {
   std::deque<Action> results;
   bool stop = false;
   std::thread thread;
+  std::future<void> operation;
 
 public:
   void start(HWND window, std::unique_ptr<Store> db) {
     thread = std::thread([this, window, store = std::move(db)] {
+      CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+      struct Finish {
+        ~Finish() { CoUninitialize(); }
+      } finish;
       for (;;) {
         std::unique_lock guard(lock);
         ready.wait(guard,
@@ -34,7 +45,12 @@ public:
         auto job = std::move(queue.front());
         queue.pop_front();
         guard.unlock();
-        auto action = job(*store);
+        Action action;
+        try {
+          action = job(*store);
+        } catch (...) {
+          PostMessage(window, WM_APP + 4, 0, 0);
+        }
         guard.lock();
         results.push_back(std::move(action));
         PostMessage(window, done, 0, 0);
@@ -48,6 +64,24 @@ public:
       return false;
     q.push_back(std::move(job));
     ready.notify_one();
+    return true;
+  }
+  bool background(HWND window, std::function<Action()> work) {
+    if (operation.valid() && operation.wait_for(std::chrono::seconds(0)) !=
+                                 std::future_status::ready)
+      return false;
+    operation =
+        std::async(std::launch::async, [this, window, work = std::move(work)] {
+          auto hr = RoInitialize(RO_INIT_MULTITHREADED);
+          auto next = work();
+          if (SUCCEEDED(hr))
+            RoUninitialize();
+          std::lock_guard guard(lock);
+          if (!stop) {
+            results.push_back(std::move(next));
+            PostMessage(window, done, 0, 0);
+          }
+        });
     return true;
   }
   void complete() {
@@ -66,6 +100,8 @@ public:
       stop = true;
       ready.notify_one();
     }
+    if (operation.valid())
+      operation.wait();
     if (thread.joinable())
       thread.join();
   }
@@ -95,6 +131,8 @@ public:
     else
       status();
   }
+  Library *library{};
+#include "actions.inc"
   Worker worker;
   void status() {
     p.status = closing  ? L"保存後に終了"
@@ -103,6 +141,8 @@ public:
 
                : pending ? L"保存中"
                          : L"監視中  /  暗号化なし";
+    if (temporary && !paused && !failed)
+      p.status = L"一時履歴  /  RAM";
     wcscpy_s(icon.szTip, (L"Clipvionyx  " + p.status).c_str());
     if (hasTray)
       Shell_NotifyIcon(NIM_MODIFY, &icon);
@@ -111,6 +151,7 @@ public:
   void issue() {
     failed = true;
     status();
+    p.notify(L"処理に失敗しました。保存先と形式を確認");
   }
   void receive() {
     KillTimer(p.hwnd, 1);
@@ -134,14 +175,51 @@ public:
     if (auto files = std::get_if<Files>(&event->payload))
       for (auto &item : files->items)
         bytes += item.name.size() + item.path.size();
+    if (temporary) {
+      if (bytes > 32 * 1024 * 1024) {
+        issue();
+        return;
+      }
+      memory.emplace_front(nextLocal--, std::move(*event));
+      size_t sum = 0;
+      for (auto it = memory.begin(); it != memory.end(); ++it) {
+        auto &data = it->second.payload;
+        if (auto img = std::get_if<Image>(&data))
+          sum += img->bytes.size();
+        else if (auto t = std::get_if<std::string>(&data))
+          sum += t->size();
+        else
+          for (auto &f : std::get<Files>(data).items)
+            sum += f.path.size() + f.name.size();
+        if (sum > 48 * 1024 * 1024 || std::distance(memory.begin(), it) >= 36) {
+          memory.erase(it, memory.end());
+          break;
+        }
+      }
+      if (IsWindowVisible(p.hwnd) && !p.page && !p.detail)
+        reload();
+      return;
+    }
     if (queuedBytes + bytes > 192u * 1024 * 1024) {
       issue();
       return;
     }
     if (!worker.submit(
             [this, event, bytes](Store &db) {
-              bool ok = std::holds_alternative<Committed>(db.append(*event));
-              return [this, ok, bytes] {
+              auto result = db.append(*event);
+              bool ok = result.index() == 1;
+              auto id = ok && std::holds_alternative<Image>(event->payload)
+                            ? std::get<1>(result).id
+                            : 0;
+              return [this, ok, bytes, id] {
+                if (id && !closing)
+                  worker.submit([this, id](Store &db) -> Action {
+                    try {
+                      library->thumb(db, id);
+                    } catch (...) {
+                    }
+                    return {};
+                  });
                 queuedBytes -= bytes;
                 --pending;
                 if (closing && !pending) {
@@ -154,7 +232,7 @@ public:
                 if (!ok)
                   failed = true;
                 status();
-                if (ok && IsWindowVisible(p.hwnd) && !p.detail)
+                if (ok && IsWindowVisible(p.hwnd) && !p.detail && !p.page)
                   p.reload();
               };
             },
@@ -171,9 +249,37 @@ public:
     GetWindowText(p.search, q, 257);
     int token = ++generation, tab = p.tab;
     p.rows.clear();
+    p.reset();
     p.detail = false;
+    working.reset();
+    activePicture = 0;
+    if (temporary && tab != 3) {
+      for (auto &[id, e] : memory) {
+        if (e.payload.index() != tab)
+          continue;
+        Entry row{id, L"", L"RAM"};
+        if (tab == 0)
+          row.title = wide(std::get<std::string>(e.payload));
+        if (tab == 1) {
+          row.image = std::make_shared<Image>(std::get<Image>(e.payload));
+          row.title = L"一時画像";
+        }
+        if (tab == 2)
+          row.title = description(std::get<Files>(e.payload));
+        if (row.title.find(q) != std::wstring::npos)
+          p.rows.push_back(row);
+      }
+      p.select(0);
+      return;
+    }
     p.select(0);
-    if (!worker.submit([this, token, tab, query = Query{utf8(q)}](Store &db) {
+    if (!worker.submit([this, token, tab,
+                        query = Query{utf8(q), tab == 3 ? 0 : before[tab], 36,
+                                      pinnedOnly && tab != 3, sourceFilter,
+                                      period ? now() - period * 86400000LL : 0,
+                                      minChars, order,
+                                      tab == 3 ? Id(pages[tab].size() * 36)
+                                               : 0}](Store &db) {
           std::vector<Entry> entries;
           bool ok = false;
           if (tab == 3) {
@@ -181,7 +287,12 @@ public:
             if (auto rows = std::get_if<std::vector<Snippet>>(&result)) {
               ok = true;
               for (auto &r : *rows)
-                entries.push_back({r.id, wide(r.name), wide(r.text)});
+                entries.push_back({r.id,
+                                   wide(r.name),
+                                   wide(r.text),
+                                   {},
+                                   false,
+                                   wide(r.group)});
             }
           } else {
             auto result = db.list(Kind(tab), query);
@@ -189,6 +300,13 @@ public:
               ok = true;
               for (auto &r : *rows) {
                 Entry e{r.id, wide(r.preview), wide(r.source), {}, r.pinned};
+                time_t seconds = r.utc_ms / 1000;
+                tm local{};
+                wchar_t date[32]{};
+                if (!localtime_s(&local, &seconds))
+                  wcsftime(date, 32, L"%m/%d %H:%M", &local);
+                if (tab == 0)
+                  e.note = std::wstring(date) + L" " + e.note;
                 if (tab == 2)
                   e.note =
                       std::wstring(r.operation == Operation::cut ? L"切り取り"
@@ -209,35 +327,47 @@ public:
               issue();
               return;
             }
+
+            int pos = 0;
+            for (int i = 0; i < int(entries.size()); ++i) {
+              if (entries[i].id == saved[p.tab])
+                pos = i;
+              entries[i].marked =
+                  p.tab == 0 && std::find(marked.begin(), marked.end(),
+                                          entries[i].id) != marked.end();
+            }
             p.rows = std::move(entries);
-            p.select(0);
+            p.select(pos);
             loadOne();
           };
         }))
       issue();
   }
   void loadOne() {
-    if (p.tab != 1)
+    if (p.tab != 1 || temporary)
       return;
     int token = generation;
     for (int i = 0; i < int(p.rows.size()); ++i)
-      if (i < p.first || i >= p.first + visible)
+      if (i < p.first || i >= p.first + p.lines())
         p.rows[i].image.reset();
-    for (int i = p.first; i < std::min(int(p.rows.size()), p.first + visible);
+    for (int i = p.first; i < std::min(int(p.rows.size()), p.first + p.lines());
          ++i) {
-      if (p.rows[i].image)
+      if (p.rows[i].image || p.rows[i].note == L"画像を確認")
         continue;
       if (!worker.submit([this, token, i, id = p.rows[i].id](Store &db) {
             std::shared_ptr<Image> image;
-            auto r = db.read(id);
-            if (auto ev = std::get_if<Event>(&r))
-              if (auto im = std::get_if<Image>(&ev->payload))
-                image = std::make_shared<Image>(std::move(*im));
+            try {
+              image = std::make_shared<Image>(library->thumb(db, id));
+            } catch (...) {
+            }
             return [this, token, i, image] {
-              if (generation != token || i < p.first || i >= p.first + visible)
+              if (generation != token || i < p.first ||
+                  i >= p.first + p.lines())
                 return;
               if (!image) {
-                issue();
+                p.rows[i].note = L"画像を確認";
+                p.refresh();
+                loadOne();
                 return;
               }
               size_t bytes = image->bytes.size();
@@ -259,7 +389,8 @@ public:
     target = Destination::current();
     if (target.window == p.hwnd)
       target = {};
-    p.reload();
+    if (!p.page && !p.detail)
+      p.reload();
     p.show();
   }
   void hide() {
@@ -269,22 +400,60 @@ public:
     }
     ++generation;
     ShowWindow(p.hwnd, SW_HIDE);
-    p.rows.clear();
-    p.select(0);
+    if (!p.page) {
+      p.rows.clear();
+      p.select(0);
+      p.detail = false;
+      working.reset();
+      activePicture = 0;
+    }
   }
   void activate(int mode) {
     if (p.rows.empty())
       return;
     auto entry = p.rows[p.index];
     int tab = p.tab, token = generation;
-    if (mode == 4 && tab == 0 &&
-        MessageBox(p.hwnd, L"この本文を定型文に登録しますか？", L"Clipvionyx",
-                   MB_YESNO) != IDYES)
+    if (entry.id < 0) {
+      auto it = std::find_if(memory.begin(), memory.end(),
+                             [&](auto &v) { return v.first == entry.id; });
+      if (it == memory.end())
+        return;
+      if (mode == 3) {
+        memory.erase(it);
+        reload();
+        p.notify(L"削除しました");
+        return;
+      }
+      if (mode == 2 || mode == 4) {
+        p.notify(L"一時履歴は保存されません");
+        return;
+      }
+      auto &data = it->second.payload;
+      if (mode == 67) {
+        dragOut(p.hwnd, it->second.payload);
+        return;
+      }
+      if (tab == 2 || mode == 5) {
+        if (tab == 1) {
+          working = entry.image;
+          p.detail = true;
+          p.refresh();
+        } else
+          p.form(4, L"一時履歴", entry.title);
+      } else if (publish(p.hwnd, data)) {
+        p.notify(L"コピーしました");
+        if (!mode) {
+          auto n = GetClipboardSequenceNumber();
+          hide();
+          target.paste(n);
+        }
+      }
       return;
-    if (mode == 3 &&
-        MessageBox(p.hwnd, L"選択項目を削除しますか？", L"Clipvionyx",
-                   MB_YESNO | MB_DEFBUTTON2) != IDYES)
+    }
+    if (mode == 5 && tab == 3) {
+      command(53);
       return;
+    }
     if (mode >= 2 && mode <= 4) {
       if ((mode == 2 && tab == 3) || (mode == 4 && tab != 0))
         return;
@@ -302,12 +471,10 @@ public:
                     if (auto body = std::get_if<std::string>(&ev->payload))
                       ack = db.save({0, "", utf8(entry.title), *body});
                 }
-                return [this, ok = ack.index() == 1] {
-                  if (ok)
-                    p.reload();
-                  else
-                    issue();
-                };
+                return this->ack(ack, mode == 3      ? L"削除しました"
+                                      : mode == 4    ? L"定型文を登録しました"
+                                      : entry.pinned ? L"ピンを解除しました"
+                                                     : L"ピン留めしました");
               },
               true))
         issue();
@@ -333,20 +500,32 @@ public:
               issue();
               return;
             }
+            if (mode == 67) {
+              if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) {
+                try {
+                  dragOut(p.hwnd, *payload);
+                } catch (...) {
+                  issue();
+                }
+              }
+              return;
+            }
             if (auto f = std::get_if<Files>(payload.get())) {
-              p.rows[p.index].note = description(*f);
-              p.detail = true;
-              p.refresh();
+              p.form(4, L"ファイルの操作記録", description(*f));
               return;
             }
             if (mode == 5) {
-              auto &row = p.rows[p.index];
-              if (auto img = std::get_if<Image>(payload.get()))
-                row.image = std::make_shared<Image>(std::move(*img));
-              else
-                row.title = wide(std::get<std::string>(*payload));
-              p.detail = true;
-              p.refresh();
+              if (auto img = std::get_if<Image>(payload.get())) {
+                activePicture = entry.id;
+                working = std::make_shared<Image>(std::move(*img));
+                p.rows[p.index].image = working;
+                p.detail = true;
+                p.reset();
+                p.refresh();
+              } else
+                p.form(
+                    3, L"全文  /  編集後は新規履歴に保存",
+                    wide(detail::lines(std::get<std::string>(*payload), true)));
               return;
             }
             if (GetForegroundWindow() != p.hwnd || !publish(p.hwnd, *payload)) {
@@ -354,7 +533,8 @@ public:
               return;
             }
             DWORD sequence = GetClipboardSequenceNumber();
-            hide();
+            if (mode)
+              p.notify(L"コピーしました");
             if (p.tab != 3) {
               auto stamp =
                   std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -371,11 +551,17 @@ public:
                       true))
                 issue();
             }
-            if (!mode && !target.paste(sequence))
-              MessageBox(
-                  nullptr,
-                  L"コピーのみ完了しました。貼り付け先を確認してください。",
-                  L"Clipvionyx", MB_OK);
+            if (!mode) {
+              auto dest = target;
+              if (dest.window && hasTray) {
+                hide();
+                if (dest.paste(sequence))
+                  return;
+                p.reload();
+                p.show();
+              }
+              p.notify(L"貼付先を確認できず、コピーのみ完了");
+            }
           };
         }))
       issue();
@@ -392,6 +578,14 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
     return 0;
   }
   switch (m) {
+  case WM_APP + 4:
+    app.issue();
+    return 0;
+  case WM_ACTIVATE:
+    if (LOWORD(w) == WA_INACTIVE && app.hasTray && app.p.autoHide &&
+        IsWindowVisible(h))
+      app.hide();
+    break;
   case WM_KEYDOWN:
     if (w == 'Q' && GetKeyState(VK_CONTROL) < 0) {
       app.quit();
@@ -429,11 +623,16 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
     DestroyMenu(menu);
     if (cmd == 7) {
       app.p.dark = !app.p.dark;
+      try {
+        app.savePrefs();
+      } catch (...) {
+        app.issue();
+      }
       app.p.refresh();
     } else if (cmd == 8)
       app.quit();
     else if (cmd > 0 && token == app.generation)
-      app.activate(cmd - 1);
+      app.p.action(cmd - 1);
     return 0;
   }
   case WM_CLIPBOARDUPDATE: {
@@ -504,10 +703,13 @@ int start() {
     HANDLE h;
     ~Release() { CloseHandle(h); }
   } release{lock};
-  auto opened = open_store(utf8(dir.native()));
+  Library library(dir);
+  auto opened = open_store(utf8(dir.native()), &library);
   if (opened.index() != 1)
     return 4;
+  library.recover();
   Host app;
+  app.library = &library;
   auto exclude = root / L"exclude.txt";
   if (fs::exists(exclude)) {
     std::ifstream input(exclude);
@@ -524,13 +726,36 @@ int start() {
     if (!input.eof())
       return 5;
   }
+  app.prefs();
+  auto initial = std::get<1>(opened)->limits();
+  if (initial.index())
+    app.limits = std::get<1>(initial);
   auto &p = app.p;
   p.create();
   auto h = p.hwnd;
   if (!h || !p.search || !SetWindowSubclass(h, events, 1, (DWORD_PTR)&app))
     return 6;
   app.worker.start(h, std::move(std::get<1>(opened)));
-  p.activate = [&](int m) { app.activate(m); };
+  p.remember = [&] { app.saved[p.tab] = p.rows[p.index].id; };
+  p.command = [&](int id) {
+    try {
+      if (id == 98) {
+        if (!GetWindowTextLength(p.search)) {
+          app.sourceFilter.clear();
+          app.minChars = 0;
+          app.period = 0;
+          app.pinnedOnly = false;
+        }
+        app.before[p.tab] = 0;
+        app.pages[p.tab].clear();
+        app.reload();
+      } else
+        app.command(id);
+    } catch (...) {
+      p.notify(L"処理できません。入力内容と保存先を確認");
+    }
+  };
+  p.activate = p.command;
   p.hide = [&] { app.hide(); };
   p.reload = [&] { app.reload(); };
   p.viewport = [&] { app.loadOne(); };
@@ -561,10 +786,8 @@ int start() {
     Shell_NotifyIcon(NIM_DELETE, &i);
     return 8;
   }
-  if (app.hasTray &&
-      !RegisterHotKey(h, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V'))
-    MessageBox(h, L"Ctrl+Alt+V は使用中です。トレイから開いてください。",
-               L"Clipvionyx", MB_OK);
+  if (app.hasTray && !app.hotkey(app.keyChoice))
+    p.notify(L"ホットキー使用中。設定で変更できます");
   app.status();
   app.show();
   int result = p.run();
@@ -575,7 +798,7 @@ int start() {
 }
 } // namespace clipvionyx
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-  if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+  if (FAILED(OleInitialize(nullptr)))
     return 10;
   int rc = 1;
   try {
@@ -588,6 +811,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         nullptr,
         L"起動できません。保存先、除外設定、二重起動を確認してください。",
         L"Clipvionyx", MB_ICONERROR);
-  CoUninitialize();
+  OleUninitialize();
   return rc;
 }

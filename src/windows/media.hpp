@@ -1,0 +1,22 @@
+#pragma once
+#include "clipboard.hpp"
+#include <filesystem>
+namespace clipvionyx {
+namespace fs = std::filesystem;
+using Bytes = std::vector<BYTE>;
+void atomic_save(const fs::path &, const Bytes &, bool replace = false);
+Bytes load_file(const fs::path &);
+Image raster(const Image &, int maxSide = 0);
+Image dib32(int w, int h);
+Bytes encode(const Image &, bool jpeg);
+struct Library : Pictures {
+  fs::path dir;
+  explicit Library(fs::path);
+  std::string put(const Image &, Millis) override;
+  Bytes get(const std::string &, Encoding) override;
+  bool drop(const std::string &) override;
+  fs::path original(const std::string &);
+  Image thumb(Store &, Id);
+  void recover();
+};
+} // namespace clipvionyx

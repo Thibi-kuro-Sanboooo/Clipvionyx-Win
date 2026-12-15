@@ -1,0 +1,342 @@
+#include "tools.hpp"
+#include "../core/assets.hpp"
+#include "../core/processing.hpp"
+#include <shlobj.h>
+#include <wrl/client.h>
+#include <sstream>
+#include <windowsx.h>
+#include <algorithm>
+namespace clipvionyx {
+using detail::require;
+static fs::path exe() {
+  wchar_t path[32768]{};
+  GetModuleFileName(nullptr, path, 32768);
+  return path;
+}
+bool dragOut(HWND hwnd, const Payload &payload) {
+  Microsoft::WRL::ComPtr<IDataObject> object;
+  if (FAILED(SHCreateDataObject(nullptr, 0, nullptr, nullptr,
+                                IID_PPV_ARGS(&object))))
+    return false;
+  auto add = [&](CLIPFORMAT fmt, const void *data, size_t size) {
+    FORMATETC format{fmt, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    medium.tymed = TYMED_HGLOBAL;
+    medium.hGlobal = GlobalAlloc(GMEM_MOVEABLE, size);
+    auto p = medium.hGlobal ? GlobalLock(medium.hGlobal) : nullptr;
+    if (!p) {
+      GlobalFree(medium.hGlobal);
+      return false;
+    }
+    memcpy(p, data, size);
+    GlobalUnlock(medium.hGlobal);
+    if (SUCCEEDED(object->SetData(&format, &medium, TRUE)))
+      return true;
+    ReleaseStgMedium(&medium);
+    return false;
+  };
+  if (auto s = std::get_if<std::string>(&payload)) {
+    auto text = wide(*s);
+    if (!add(CF_UNICODETEXT, text.c_str(), (text.size() + 1) * 2))
+      return false;
+  } else if (auto im = std::get_if<Image>(&payload)) {
+    auto bitmap = raster(*im);
+    if (!add(CF_DIB, bitmap.bytes.data(), bitmap.bytes.size()))
+      return false;
+  } else
+    return false;
+  DWORD effect = 0;
+  return SHDoDragDrop(hwnd, object.Get(), nullptr, DROPEFFECT_COPY, &effect) ==
+             DRAGDROP_S_DROP &&
+         effect;
+}
+bool startup(bool enable, bool modify) {
+  wchar_t folder[MAX_PATH]{};
+  require(SHGetSpecialFolderPath(nullptr, folder, CSIDL_STARTUP, FALSE));
+  auto path = fs::path(folder) / L"Clipvionyx.lnk";
+  Microsoft::WRL::ComPtr<IShellLink> link;
+  Microsoft::WRL::ComPtr<IPersistFile> file;
+  require(
+      SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                 IID_PPV_ARGS(&link))) &&
+      SUCCEEDED(link.As(&file)));
+  if (fs::exists(path)) {
+    wchar_t target[32768]{};
+    require(SUCCEEDED(file->Load(path.c_str(), STGM_READ)) &&
+            SUCCEEDED(link->GetPath(target, 32768, nullptr, SLGP_RAWPATH)) &&
+            exe() == fs::path(target));
+    if (modify && !enable) {
+      fs::remove(path);
+      return false;
+    }
+    return true;
+  }
+  if (modify && enable) {
+    require(SUCCEEDED(link->SetPath(exe().c_str())) &&
+            SUCCEEDED(file->Save(path.c_str(), TRUE)));
+    return true;
+  }
+  return false;
+}
+void backupData(const fs::path &dir, bool restore) {
+  auto base = dir.parent_path();
+  auto src = dir;
+  if (restore) {
+    fs::path latest;
+    for (auto &e : fs::directory_iterator(base))
+      if (e.is_directory() &&
+          e.path().filename().wstring().starts_with(L"Backup-") &&
+          fs::exists(e.path() / L"data" / L"clipboard.db"))
+        latest = std::max(latest, e.path());
+    require(!latest.empty(), Error::missing);
+    src = latest / L"data";
+  }
+  auto stamp =
+      std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count());
+  auto temp = base / (L"pending-" + stamp);
+  require(fs::create_directory(temp));
+  auto dst = temp / L"data";
+  fs::create_directory(dst);
+  auto db = detail::connect(src / L"clipboard.db", SQLITE_OPEN_READONLY);
+  detail::copy_db(db.get(), dst / L"clipboard.db");
+  Library from(src), to(dst);
+  auto snapshot = detail::connect(dst / L"clipboard.db", SQLITE_OPEN_READONLY);
+  {
+    detail::Statement q(snapshot.get(),
+                        "SELECT DISTINCT file,format FROM assets JOIN history "
+                        "ON history.id=assets.event");
+    while (q.next()) {
+      auto key = q.str();
+      auto file = to.original(key);
+      fs::create_directories(file.parent_path());
+      if (!fs::exists(file))
+        fs::copy_file(from.original(key), file);
+      to.get(key, Encoding(q.num(1)));
+    }
+  }
+  snapshot.reset();
+  for (auto n : {L"preferences.txt", L"exclude.txt"})
+    if (fs::exists(src.parent_path() / n))
+      fs::copy_file(src.parent_path() / n, temp / n);
+  auto shelf = src.parent_path() / L"ImageSnippets";
+  if (fs::exists(shelf)) {
+    require(!(GetFileAttributes(shelf.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
+    fs::create_directory(temp / L"ImageSnippets");
+    for (auto &e : fs::directory_iterator(shelf))
+      if (e.path().extension() == L".png" && e.is_regular_file()) {
+        require(!(GetFileAttributes(e.path().c_str()) &
+                  FILE_ATTRIBUTE_REPARSE_POINT));
+        fs::copy_file(e.path(), temp / L"ImageSnippets" / e.path().filename());
+      }
+  }
+  if (restore)
+    fs::copy_file(exe(), temp / L"Clipvionyx.exe");
+  fs::rename(temp, base / ((restore ? L"Restored-" : L"Backup-") + stamp));
+}
+std::wstring colorText(std::wstring text) {
+  detail::Pixel p{};
+  if (text.starts_with(L"#"))
+    p = std::get<1>(detail::parse_hex(utf8(text)));
+  else {
+    for (auto &c : text)
+      if (c == ',' || c == '(' || c == ')')
+        c = ' ';
+    if (text.starts_with(L"rgb"))
+      text.erase(0, 3);
+    std::wistringstream in(text);
+    for (int i = 0; i < 3; ++i) {
+      int n = 0;
+      require(bool(in >> n) && n >= 0 && n <= 255);
+      p[i] = BYTE(n);
+    }
+  }
+  return wide(detail::hex(p, false)) + L"\r\nrgb(" + std::to_wstring(p[0]) +
+         L", " + std::to_wstring(p[1]) + L", " + std::to_wstring(p[2]) + L")";
+}
+Image transform(const Image &src, int op, const std::wstring &arg) {
+  auto im = raster(src);
+  int w = im.width, h = im.height;
+  std::wistringstream in(arg);
+  int x = 0, y = 0, a = w, b = h;
+  if (op == 1) {
+    require(bool(in >> a >> b));
+  } else if (op == 5) {
+    require(bool(in >> x >> y));
+  } else
+    require(bool(in >> x >> y >> a >> b));
+  require(x >= 0 && y >= 0 && x < w && y < h && a > 0 && b > 0);
+  if (op == 1 || op == 0) {
+    auto out = dib32(a, b);
+    int rw = op ? w : a, rh = op ? h : b;
+    require(rw <= w - x && rh <= h - y);
+    for (int j = 0; j < b; j++)
+      for (int i = 0; i < a; i++)
+        memcpy(out.bytes.data() + 40 + (j * a + i) * 4,
+               im.bytes.data() + 40 +
+                   ((y + 1LL * j * rh / b) * w + x + 1LL * i * rw / a) * 4,
+               4);
+    return out;
+  }
+  if (op != 5)
+    require(a <= w - x && b <= h - y);
+  auto data = im.bytes.data() + 40;
+  if (op == 2) {
+    for (int j = 0; j < b; j++)
+      for (int i = 0; i < a; i++)
+        if (i % 14 || j % 14)
+          memcpy(data + 4 * ((y + j) * w + x + i),
+                 data + 4 * ((y + j / 14 * 14) * w + x + i / 14 * 14), 4);
+    return im;
+  }
+  HDC dc = CreateCompatibleDC(nullptr);
+  void *bits = nullptr;
+  auto bmp = CreateDIBSection(dc, (BITMAPINFO *)im.bytes.data(), DIB_RGB_COLORS,
+                              &bits, nullptr, 0);
+  if (!bmp) {
+    DeleteDC(dc);
+    throw Failure{Error::io};
+  }
+  auto old = SelectObject(dc, bmp);
+  memcpy(bits, data, w * h * 4);
+  auto pen = CreatePen(PS_SOLID, 4, RGB(231, 53, 68));
+  auto prev = SelectObject(dc, pen);
+  SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+  if (op == 3)
+    Rectangle(dc, x, y, x + a, y + b);
+  if (op == 4) {
+    MoveToEx(dc, x, y, nullptr);
+    LineTo(dc, x + a, y + b);
+    LineTo(dc, x + a - 18, y + b);
+    MoveToEx(dc, x + a, y + b, nullptr);
+    LineTo(dc, x + a, y + b - 18);
+  }
+  if (op == 5) {
+    std::wstring s;
+    std::getline(in, s);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(231, 53, 68));
+    auto font = CreateFont(-26, 0, 0, 0, 700, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0,
+                           0, L"Yu Gothic UI");
+    auto prior = SelectObject(dc, font);
+    TextOut(dc, x, y, s.c_str(), int(s.size()));
+    SelectObject(dc, prior);
+    DeleteObject(font);
+  }
+  GdiFlush();
+  memcpy(data, bits, w * h * 4);
+  SelectObject(dc, prev);
+  DeleteObject(pen);
+  SelectObject(dc, old);
+  DeleteObject(bmp);
+  DeleteDC(dc);
+  return im;
+}
+struct Pick {
+  POINT a{}, b{};
+  bool color = false, started = false, done = false, cancel = false;
+};
+static LRESULT CALLBACK picker(HWND h, UINT m, WPARAM w, LPARAM l) {
+  auto state = (Pick *)GetWindowLongPtr(h, GWLP_USERDATA);
+  if (!state)
+    return DefWindowProc(h, m, w, l);
+  POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+  if (m == WM_LBUTTONDOWN) {
+    state->a = state->b = pt;
+    state->started = true;
+    SetCapture(h);
+    return 0;
+  }
+  if (m == WM_MOUSEMOVE && state->started) {
+    state->b = pt;
+    InvalidateRect(h, nullptr, TRUE);
+    return 0;
+  }
+  if (m == WM_LBUTTONUP && state->started) {
+    state->b = pt;
+    state->done = true;
+    ReleaseCapture();
+    return 0;
+  }
+  if ((m == WM_KEYDOWN && w == VK_ESCAPE) || m == WM_RBUTTONDOWN ||
+      m == WM_CLOSE || m == WM_KILLFOCUS) {
+    state->cancel = state->done = true;
+    return 0;
+  }
+  if (m == WM_PAINT) {
+    PAINTSTRUCT ps;
+    auto dc = BeginPaint(h, &ps);
+    if (state->started)
+      PatBlt(dc, state->a.x, state->a.y, state->b.x - state->a.x,
+             state->b.y - state->a.y, WHITENESS);
+    EndPaint(h, &ps);
+    return 0;
+  }
+  return DefWindowProc(h, m, w, l);
+}
+std::optional<Image> region(HWND parent, bool color) {
+  int left = GetSystemMetrics(SM_XVIRTUALSCREEN),
+      top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  WNDCLASS c{};
+  c.lpfnWndProc = picker;
+  c.lpszClassName = L"ClipvionyxArea";
+  c.hInstance = GetModuleHandle(nullptr);
+  c.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+  c.hCursor = LoadCursor(nullptr, IDC_CROSS);
+  RegisterClass(&c);
+  auto h = CreateWindowEx(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                          c.lpszClassName, L"", WS_POPUP, left, top,
+                          GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                          GetSystemMetrics(SM_CYVIRTUALSCREEN), nullptr,
+                          nullptr, c.hInstance, nullptr);
+  require(h != nullptr);
+  Pick state;
+  SetWindowLongPtr(h, GWLP_USERDATA, (LONG_PTR)&state);
+  SetLayeredWindowAttributes(h, 0, 52, LWA_ALPHA);
+  ShowWindow(parent, SW_HIDE);
+  ShowWindow(h, SW_SHOW);
+  SetForegroundWindow(h);
+  SetFocus(h);
+  MSG msg{};
+  while (!state.done) {
+    if (GetMessage(&msg, nullptr, 0, 0) <= 0) {
+      state.cancel = true;
+      PostQuitMessage(0);
+      break;
+    }
+    TranslateMessage(&msg);
+    DispatchMessage(&msg);
+  }
+  DestroyWindow(h);
+  int x = left + std::min(state.a.x, state.b.x),
+      y = top + std::min(state.a.y, state.b.y);
+  int w = color ? 1 : abs(state.b.x - state.a.x),
+      height = color ? 1 : abs(state.b.y - state.a.y);
+  std::optional<Image> result;
+  if (!state.cancel && w && height && 1LL * w * height < 32000000) {
+    Sleep(65);
+    auto im = dib32(w, height);
+    auto screen = GetDC(nullptr);
+    auto dc = CreateCompatibleDC(screen);
+    void *bits = nullptr;
+    auto bmp = CreateDIBSection(dc, (BITMAPINFO *)im.bytes.data(),
+                                DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bmp) {
+      auto old = SelectObject(dc, bmp);
+      if (BitBlt(dc, 0, 0, w, height, screen, x, y, SRCCOPY)) {
+        GdiFlush();
+        memcpy(im.bytes.data() + 40, bits, 4 * w * height);
+        result = std::move(im);
+      }
+      SelectObject(dc, old);
+      DeleteObject(bmp);
+    }
+    DeleteDC(dc);
+    ReleaseDC(nullptr, screen);
+  }
+  ShowWindow(parent, SW_SHOW);
+  SetForegroundWindow(parent);
+  return result;
+}
+} // namespace clipvionyx

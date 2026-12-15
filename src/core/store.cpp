@@ -1,4 +1,5 @@
 #include "schema.hpp"
+#include "assets.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -86,10 +87,15 @@ void trim(sqlite3 *db, Limits l, int only = -1) {
 }
 class Database final : public Store {
   fs::path path;
+  Pictures *pictures;
   Connection conn;
   sqlite3 *db;
   template <class F> Ack write(F f) {
-    return guard([&] { return transact(db, [&] { return Committed{f()}; }); });
+    auto result =
+        guard([&] { return transact(db, [&] { return Committed{f()}; }); });
+    if (result.index() && pictures)
+      collect(db, *pictures);
+    return result;
   }
   void changed(Id id) {
     require(id > 0);
@@ -97,8 +103,13 @@ class Database final : public Store {
   }
 
 public:
-  explicit Database(fs::path p)
-      : path(std::move(p)), conn(initialize(path)), db(conn.get()) {
+  explicit Database(fs::path p, Pictures *adapter)
+      : path(std::move(p)), pictures(adapter), conn(initialize(path)),
+        db(conn.get()) {
+    if (pictures)
+      upgrade(db, path, *pictures);
+    else
+      require(scalar(db, "PRAGMA user_version") == 1, Error::unsupported);
     auto l = settings(db);
     if (l.age_days)
       transact(db, [&] {
@@ -106,7 +117,36 @@ public:
         return 0;
       });
   }
+  Result<std::string> picture(Id id) override {
+    return guard([&] {
+      require(pictures != nullptr, Error::unsupported);
+      Statement q(db, "SELECT file FROM assets WHERE event=?", id);
+      q.expect(Error::missing);
+      return q.str();
+    });
+  }
+  Ack annotate(Id id, const std::string &text) override {
+    return write([&] {
+      utf8(text);
+      run(db, "UPDATE history SET preview=? WHERE id=? AND kind=1", text, id);
+      changed(id);
+      return id;
+    });
+  }
   Ack append(const Event &e) override {
+    std::string key;
+    if (pictures)
+      if (auto image = std::get_if<Image>(&e.payload)) {
+        auto stage = guard([&] {
+          auto l = settings(db);
+          require(!l.image_bytes || image->bytes.size() <= l.image_bytes,
+                  Error::full);
+          return pictures->put(*image, e.utc_ms);
+        });
+        if (auto err = std::get_if<Failure>(&stage))
+          return *err;
+        key = std::get<std::string>(stage);
+      }
     return write([&] {
       utf8(e.source);
       require(e.origin == Origin::clipboard || e.origin == Origin::edited);
@@ -130,7 +170,8 @@ public:
                 Error::full);
         label = formats[format];
         bytes = static_cast<Id>(img->bytes.size());
-        content = intern(db, img->bytes);
+        if (!pictures)
+          content = intern(db, img->bytes);
       } else {
         require(files && !files->items.empty() &&
                 files->items.size() <= UINT32_MAX);
@@ -146,6 +187,8 @@ public:
           kind, e.utc_ms, e.sequence, e.source, int(e.origin), content, label,
           format, w, h, operation, count, bytes);
       Id id = sqlite3_last_insert_rowid(db);
+      if (!key.empty())
+        run(db, "INSERT INTO assets VALUES(?,?)", id, key);
       if (files) {
         Id pos = 0;
         for (auto &item : files->items) {
@@ -174,14 +217,16 @@ public:
  FROM history h LEFT JOIN content c ON c.id=h.payload WHERE h.id=?)",
           id);
       s.expect(Error::missing);
-      Event e{s.num(), s.small(1), s.str(2), Origin(s.num(3)), {}};
+      Event e{s.num(), s.unsigned32(1), s.str(2), Origin(s.num(3)), {}};
       switch (s.num(4)) {
       case 0:
         e.payload = s.str(5);
         break;
       case 1:
         e.payload =
-            Image{Encoding(s.num(6)), s.small(7), s.small(8), s.blob(9)};
+            Image{Encoding(s.num(6)), s.unsigned32(7), s.unsigned32(8),
+                  pictures ? read_asset(db, *pictures, id, Encoding(s.num(6)))
+                           : s.blob(9)};
         break;
       case 2: {
         Files f{Operation(s.num(10)), {}};
@@ -202,7 +247,7 @@ public:
           }
           f.items.push_back(std::move(item));
         }
-        require(f.items.size() == s.small(11), Error::corrupt);
+        require(f.items.size() == s.unsigned32(11), Error::corrupt);
         e.payload = std::move(f);
         break;
       }
@@ -221,17 +266,24 @@ public:
  FROM history h WHERE kind=?1 AND id<=?2 )";
       if (q.pinned_only)
         sql += "AND pinned=1 ";
+      if (!q.source.empty())
+        sql += "AND instr(source,?5) ";
+      if (q.since)
+        sql += "AND stamp>=?6 ";
+      if (q.min_chars && k == Kind::text)
+        sql += "AND length((SELECT body FROM content WHERE id=h.payload))>=?7 ";
+      sql += "AND (?5 IS NOT NULL AND ?6 IS NOT NULL AND ?7 IS NOT NULL) ";
       sql += R"(AND (?3='' OR instr(source,?3) OR CASE kind
  WHEN 0 THEN instr((SELECT body FROM content WHERE id=h.payload),?3)
  WHEN 1 THEN instr(preview,?3)
  WHEN 2 THEN EXISTS(SELECT 1 FROM metadata WHERE event=h.id AND (instr(path,?3) OR instr(name,?3))) END)
  ORDER BY id DESC LIMIT ?4)";
       Statement s(db, sql.c_str(), int(k), q.before ? q.before - 1 : INT64_MAX,
-                  q.contains, q.limit);
+                  q.contains, q.limit, q.source, q.since, q.min_chars);
       std::vector<Row> rows;
       while (s.next())
         rows.push_back({s.num(), s.num(1), s.str(2), s.str(3), bool(s.num(4)),
-                        s.small(5), s.small(6), s.small(7),
+                        s.unsigned32(5), s.unsigned32(6), s.unsigned32(7),
                         Operation(s.num(8))});
       return rows;
     });
@@ -243,6 +295,12 @@ public:
       if (!value)
         trim(db, settings(db));
       return id;
+    });
+  }
+  Ack clear_history() override {
+    return write([&] {
+      run(db, "DELETE FROM history");
+      return 0;
     });
   }
   Ack erase(Id id) override {
@@ -262,10 +320,16 @@ public:
   Result<std::vector<Snippet>> snippets(const Query &q) override {
     return guard([&] {
       validate(q);
-      Statement s(db,
-                  R"(SELECT id,category,name,body FROM snippets WHERE id<=?1 AND
- (?2='' OR instr(category,?2) OR instr(name,?2) OR instr(body,?2)) ORDER BY id DESC LIMIT ?3)",
-                  q.before ? q.before - 1 : INT64_MAX, q.contains, q.limit);
+      std::string sql =
+          R"(SELECT id,category,name,body FROM snippets WHERE id<=?1 AND
+ (?2='' OR instr(category,?2) OR instr(name,?2) OR instr(body,?2)) ORDER BY )";
+      if (q.snippet_order == 1)
+        sql += "name COLLATE NOCASE,";
+      if (q.snippet_order == 2)
+        sql += "category COLLATE NOCASE,name COLLATE NOCASE,";
+      sql += "id DESC LIMIT ?3 OFFSET ?4";
+      Statement s(db, sql.c_str(), q.before ? q.before - 1 : INT64_MAX,
+                  q.contains, q.limit, q.offset);
       std::vector<Snippet> rows;
       while (s.next())
         rows.push_back({s.num(), s.str(1), s.str(2), s.str(3)});
@@ -332,9 +396,11 @@ public:
   }
 };
 } // namespace
-Result<std::unique_ptr<Store>> open_store(const std::string &dir) {
+Result<std::unique_ptr<Store>> open_store(const std::string &dir,
+                                          Pictures *pictures) {
   return detail::guard([&]() -> std::unique_ptr<Store> {
-    return std::make_unique<Database>(detail::root(dir) / "clipboard.db");
+    return std::make_unique<Database>(detail::root(dir) / "clipboard.db",
+                                      pictures);
   });
 }
 } // namespace clipvionyx

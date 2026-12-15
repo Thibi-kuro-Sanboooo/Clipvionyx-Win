@@ -10,12 +10,41 @@ struct Entry {
   std::wstring title, note;
   std::shared_ptr<Image> image;
   bool pinned = false;
+  std::wstring group;
+  bool marked = false;
 };
 struct Panel {
   HWND hwnd{}, search{};
   int tab = 0, index = 0, first = 0, hover = -1, dpi = 96;
   bool dark = false, detail = false, lab = false;
-  std::wstring status;
+  std::wstring status, notice, heading;
+  bool notices = true, autoHide = true, muting = false;
+  int page = 0, focus = -1, fontSize = 15, step = 36;
+  POINT pressed{};
+  int grabbed = -1;
+  bool pan = false;
+  float zoom = 0, offsetX = 0, offsetY = 0;
+  HWND fields[3]{};
+  struct Button {
+    int x, y, w, id;
+    std::wstring title;
+  };
+  std::vector<Button> buttons;
+  std::vector<std::pair<std::wstring, std::wstring>> options;
+  std::function<void(int)> command;
+  std::function<void()> remember;
+  void notify(std::wstring);
+  void layout();
+  void form(int, std::wstring, std::wstring = L"", std::wstring = L"",
+            std::wstring = L"");
+  std::wstring field(int);
+  void reset() {
+    zoom = offsetX = offsetY = 0;
+    focus = -1;
+  }
+  void action(int id);
+  int lines() const { return 324 / step; }
+
   std::vector<Entry> rows;
   std::function<void()> reload, hide, pause, viewport;
   std::function<void(int)>
@@ -29,6 +58,6 @@ struct Panel {
   void show();
   int run();
 };
-constexpr int width = 524, height = 510, visible = 9;
+constexpr int width = 524, height = 584, visible = 9;
 constexpr wchar_t keys[] = L"1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 } // namespace clipvionyx

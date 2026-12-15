@@ -14,6 +14,7 @@ inline Ack snapshot(const std::string &directory, CopyMode mode) {
     require(!fs::is_symlink(source), Error::denied);
     auto src = connect(source / "clipboard.db", SQLITE_OPEN_READONLY);
     verify(src.get());
+    require(scalar(src.get(),"PRAGMA user_version")==1,Error::unsupported); // v2 also needs its external images
     require(fs::create_directory(target), Error::denied);
     auto stage = target / "pending.db";
     auto dst = connect(stage, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);

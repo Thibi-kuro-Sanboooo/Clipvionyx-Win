@@ -1,4 +1,4 @@
-# Clipvionyx v0.1.1 Preview / Windows x64
+# Clipvionyx v0.2.0 Preview / Windows x64
 
 ## 利用
 Runtime ZIP の親フォルダーごと展開し Clipvionyx.exe を起動。説明は packaging/README.txt（Runtime の README.txt）を参照。Runtime は未署名。履歴は平文。製品EXEだけで動作し、開発ツールやSQLiteの追加インストールは不要。

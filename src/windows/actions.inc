@@ -1,0 +1,871 @@
+// Host operations. All Store mutations run on worker.
+std::array<Id, 4> saved{};
+std::array<Id, 4> before{};
+std::array<std::vector<Id>, 4> pages;
+std::vector<Id> marked;
+std::deque<std::wstring> queue;
+std::deque<std::pair<Id, Event>> memory;
+Id nextLocal = -1, editing = 0, activePicture = 0;
+bool temporary = false, pinnedOnly = false, english = false, fifo = true,
+     selecting = false;
+int order = 0, keyChoice = 0, editOption = 0, toolPage = 0;
+Limits limits;
+std::shared_ptr<Image> working;
+std::string sourceFilter;
+int period = 0;
+unsigned minChars = 0;
+std::wstring sourceTemplate;
+std::vector<fs::path> shelf;
+void images() {
+  auto dir = root() / L"ImageSnippets";
+  fs::create_directory(dir);
+  detail::require(
+      !(GetFileAttributes(dir.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
+  shelf.clear();
+  for (auto &entry : fs::directory_iterator(dir))
+    if (entry.path().extension() == L".png" && entry.is_regular_file())
+      shelf.push_back(entry.path());
+  std::sort(shelf.rbegin(), shelf.rend());
+  toolPage = 7;
+  p.options = {{L"フォルダーを開く", L"PNG の追加・名前変更・削除"},
+               {L"一覧に戻る", L"画像詳細の編集から登録"}};
+  for (int i = 0; i < std::min(12, int(shelf.size())); i++)
+    p.options.emplace_back(shelf[i].stem().wstring(), L"画像をコピー");
+  p.form(6, L"画像定型文  /  最新 12 件");
+}
+fs::path root() { return library->dir.parent_path(); }
+void savePrefs() {
+  std::ostringstream out;
+  out << p.dark << " " << p.fontSize << " " << p.step << " " << p.notices << " "
+      << p.autoHide << " " << english << " " << order << " " << keyChoice << " "
+      << fifo;
+  auto value = out.str();
+  atomic_save(root() / "preferences.txt", Bytes(value.begin(), value.end()),
+              true);
+}
+void prefs() {
+  auto path = root() / "preferences.txt";
+  if (!fs::exists(path))
+    return;
+  auto data = load_file(path);
+  std::istringstream in(std::string(data.begin(), data.end()));
+  in >> p.dark >> p.fontSize >> p.step >> p.notices >> p.autoHide >> english >>
+      order >> keyChoice >> fifo;
+  detail::require(bool(in) && p.fontSize >= 13 && p.fontSize <= 18 &&
+                  p.step >= 32 && p.step <= 44 && order >= 0 && order < 3 &&
+                  keyChoice >= 0 && keyChoice < 3);
+}
+bool hotkey(int n) {
+  return RegisterHotKey(p.hwnd, 1,
+                        MOD_CONTROL | (n == 1 ? MOD_SHIFT : MOD_ALT) |
+                            MOD_NOREPEAT,
+                        n == 2 ? 'B' : 'V') != FALSE;
+}
+void returnList() {
+  working.reset();
+  activePicture = 0;
+  p.detail = false;
+  p.form(0, L"");
+  reload();
+}
+void menu(int kind) {
+  toolPage = kind;
+  if (kind == 0) {
+    p.options = {
+        {L"テーマ", p.dark ? L"ダーク" : L"ライト"},
+        {L"文字サイズ", std::to_wstring(p.fontSize) + L" DIP"},
+        {L"表示密度", std::to_wstring(p.step) + L" DIP / 行"},
+        {L"外側クリックで格納", p.autoHide ? L"オン" : L"オフ"},
+        {L"呼び出しキー",
+         std::array<std::wstring, 3>{L"Ctrl + Alt + V", L"Ctrl + Shift + V",
+                                     L"Ctrl + Alt + B"}[keyChoice]},
+        {L"操作通知", p.notices ? L"3 秒" : L"オフ"},
+        {L"保存上限と期間", L"件数・画像容量・日数"},
+        {L"監視除外アプリ", std::to_wstring(excluded.size()) + L" 件"},
+        {L"プライバシー",
+         temporary ? L"一時履歴を破棄して戻る" : L"一時履歴に切替（RAM）"},
+        {L"OCR 言語",
+         std::wstring(english ? L"英語" : L"日本語") +
+             (ocrAvailable(english) ? L"  /  利用可" : L"  /  言語が必要")},
+        {L"起動時の設定", L"スタートアップの管理"},
+        {L"画像フォルダー", L"日付別  /  PNG・BMP"},
+        {L"データ管理", L"バックアップ・復元・キャッシュ"},
+        {L"バージョン情報", L"0.2.0 Preview   /   平文保存"}};
+  } else if (kind == 1) {
+    p.options = {
+        {L"範囲 OCR", L"ドラッグで範囲指定"},
+        {L"カラーピッカー", L"画面上の色をクリック"},
+        {L"カラー変換", L"HEX ⇄ RGB"},
+        {L"テキスト加工", L"空白・改行・大文字・小文字"},
+        {L"連続貼付の順序", fifo ? L"FIFO  古い順" : L"LIFO  新しい順"},
+        {L"キューに追加", L"選択したテキストを追加"},
+        {L"次を貼付", std::to_wstring(queue.size()) + L" 件待機"},
+        {L"キュー解除", L"待機中の本文を破棄"},
+        {L"次の36件", L"過去の履歴"},
+        {L"前の36件", L"新しい履歴"},
+        {L"複数選択を解除", std::to_wstring(marked.size()) + L" 件"},
+        {L"監視の一時停止・再開", paused ? L"停止中" : L"監視中"},
+        {L"設定", L"表示・保存・プライバシー"},
+        {L"アプリを終了", L"保存後に閉じる"}};
+  } else if (kind == 2) {
+    p.options = {{L"切り抜き", L"左 上 幅 高さ"},
+                 {L"リサイズ", L"幅 高さ"},
+                 {L"モザイク", L"左 上 幅 高さ"},
+                 {L"枠線", L"左 上 幅 高さ"},
+                 {L"矢印", L"始点X 始点Y 幅 高さ"},
+                 {L"文字", L"左 上 テキスト"},
+                 {L"PNG 出力", L"可逆圧縮"},
+                 {L"JPEG 出力", L"品質 78%・透過なし"},
+                 {L"画像を定型登録", L"履歴とは独立した複製"},
+                 {L"編集した画像を保存", L"別の画像履歴として追加"},
+                 {L"画像プレビュー", L"編集結果を確認"}};
+  } else if (kind == 3) {
+    p.options = {{L"バックアップ作成", L"DB・設定・原画像を複製"},
+                 {L"最新バックアップの復元", L"別のフォルダーへ展開"},
+                 {L"保存先を開く", L"実行フォルダー"},
+                 {L"サムネイルを消去", L"次の表示時に再生成"},
+                 {L"画像の定型文", L"画像ライブラリを開く"},
+                 {L"設定へ", L"一般・外観・保存"},
+                 {L"全履歴の削除…", L"ピンを含む保存履歴"}};
+  } else if (kind == 4) {
+    bool on = startup(false, false);
+    p.options = {{on ? L"自動起動を解除" : L"自動起動を有効化",
+                  L"Windows 起動フォルダーを変更"},
+                 {L"設定へ戻る", L"通常は外部書込なし"}};
+  } else {
+    p.options = {
+        {L"全件", L"絞り込みを解除"},
+        {L"ピンのみ", L"固定した履歴"},
+        {L"URL を検索", L"https:// を含む項目"},
+        {L"次の36件", L"過去の履歴"},
+        {L"前の36件", L"新しい履歴"},
+        {L"コピー元で絞り込み", wide(sourceFilter)},
+        {L"期間", period ? std::to_wstring(period) + L" 日以内" : L"すべて"},
+        {L"本文の長さ",
+         minChars ? std::to_wstring(minChars) + L" 字以上" : L"制限なし"}};
+  }
+  p.form(kind == 0 ? 1 : 6,
+         std::array<std::wstring, 6>{L"設定", L"ツールと履歴管理", L"画像編集",
+                                     L"データ管理", L"自動起動  /  明示設定",
+                                     L"絞り込み"}[kind]);
+}
+void copyText(std::wstring text, bool paste) {
+  if (text.empty() || !publish(p.hwnd, utf8(text))) {
+    issue();
+    return;
+  }
+  auto seq = GetClipboardSequenceNumber();
+  if (paste && target.window) {
+    auto dest = target;
+    hide();
+    if (dest.paste(seq))
+      return;
+    p.show();
+  }
+  p.notify(paste ? L"貼付先を確認できず、コピーのみ完了" : L"コピーしました");
+}
+void ocr(std::shared_ptr<Image> image, Id id) {
+  if (!image)
+    return;
+  if (!ocrAvailable(english)) {
+    p.notify(L"選択した言語の Windows OCR が利用できません");
+    return;
+  }
+  p.notify(L"文字を認識中…");
+  if (!worker.background(
+          p.hwnd, [this, image, id, en = english, token = generation] {
+            std::wstring result;
+            try {
+              result = recognize(*image, en);
+            } catch (...) {
+            }
+            return [this, result, id, token] {
+              if (result.empty()) {
+                p.notify(L"認識できません。言語と画像をご確認ください");
+                return;
+              }
+              if (id > 0 && !worker.submit(
+                                [this, id, text = utf8(result)](Store &db) {
+                                  auto r = db.annotate(id, text);
+                                  return [this, ok = r.index() == 1] {
+                                    if (!ok)
+                                      issue();
+                                  };
+                                },
+                                true))
+                issue();
+              if (token == generation && IsWindowVisible(p.hwnd) &&
+                  (p.detail || p.page == 6))
+                p.form(4, L"OCR 結果", result);
+              else
+                p.notify(L"文字認識が完了しました");
+            };
+          }))
+    p.notify(L"別の処理が進行中です");
+}
+void combine(bool enqueue) {
+  if (temporary || p.tab != 0 || marked.empty()) {
+    p.notify(L"テキスト履歴を「選択 ±」で指定してください");
+    return;
+  }
+  auto ids = marked;
+  std::sort(ids.begin(), ids.end());
+  if (!fifo)
+    std::reverse(ids.begin(), ids.end());
+  if (!worker.submit([this, ids, enqueue](Store &db) {
+        std::vector<std::wstring> values;
+        size_t size = 0;
+        for (auto id : ids) {
+          auto r = db.read(id);
+          if (!r.index())
+            break;
+          auto s = std::get_if<std::string>(&std::get<1>(r).payload);
+          if (!s || (size += s->size()) > 16 * 1024 * 1024)
+            break;
+          values.push_back(wide(*s));
+        }
+        return [this, values = std::move(values), n = ids.size(), enqueue] {
+          if (n != values.size()) {
+            issue();
+            return;
+          }
+          if (enqueue) {
+            queue.assign(values.begin(), values.end());
+            menu(1);
+            p.notify(L"キューを作成しました");
+          } else {
+            std::wstring all;
+            for (auto &s : values) {
+              if (!all.empty())
+                all += L"\r\n";
+              all += s;
+            }
+            p.form(4, L"まとめて再利用", all);
+          }
+        };
+      }))
+    issue();
+}
+void turnPage(bool next) {
+  if (next) {
+    if (p.rows.size() < 36) {
+      p.notify(L"最終ページです");
+      return;
+    }
+    pages[p.tab].push_back(before[p.tab]);
+    before[p.tab] = p.rows.back().id;
+  } else {
+    if (pages[p.tab].empty()) {
+      p.notify(L"先頭ページです");
+      return;
+    }
+    before[p.tab] = pages[p.tab].back();
+    pages[p.tab].pop_back();
+  }
+  saved[p.tab] = 0;
+  returnList();
+}
+Limits pendingLimits;
+void option(int i) {
+  if (toolPage == 9) {
+    menu(0);
+    if (i == 1) {
+      auto l = pendingLimits;
+        if (!worker.submit(
+                [this, l](Store &db) {
+                  auto result = db.configure(l);
+                  return [this, l, ok = result.index() == 1] {
+                    if (ok) {
+                      limits = l;
+                      menu(0);
+                      p.notify(L"上限を更新しました");
+                    } else
+                      issue();
+                  };
+                },
+                true))
+          issue();
+    }
+    return;
+  }
+  if (toolPage == 8) {
+    menu(3);
+    if (i == 1 && !worker.submit([this](Store &db) {
+          return [this, ok = db.clear_history().index() == 1] {
+            if (!ok) {
+              issue();
+              return;
+            }
+            marked.clear();
+            queue.clear();
+            saved = {};
+            before = {};
+            pages = {};
+            returnList();
+            p.notify(L"全履歴を削除しました");
+          };
+        }, true))
+      issue();
+    return;
+  }
+  if (toolPage == 7) {
+    if (i == 0) {
+      showFolder(root() / L"ImageSnippets");
+      return;
+    }
+    if (i == 1) {
+      returnList();
+      return;
+    }
+    auto data = load_file(shelf.at(i - 2));
+    auto pic = parse_image(data, Encoding::png);
+    detail::require(bool(pic));
+    if (!publish(p.hwnd, raster(*pic)))
+      issue();
+    else
+      p.notify(L"画像をコピーしました");
+    return;
+  }
+  if (toolPage == 0) {
+    switch (i) {
+    case 0:
+      p.dark = !p.dark;
+      break;
+    case 1:
+      p.fontSize = p.fontSize == 17 ? 13 : p.fontSize + 2;
+      break;
+    case 2:
+      p.step = p.step == 36 ? 40 : p.step == 40 ? 32 : 36;
+      break;
+    case 3:
+      p.autoHide = !p.autoHide;
+      break;
+    case 4: {
+      int next = (keyChoice + 1) % 3;
+      if (hasTray) {
+        UnregisterHotKey(p.hwnd, 1);
+        if (!hotkey(next)) {
+          hotkey(keyChoice);
+          p.notify(L"キーが競合しています");
+          return;
+        }
+      }
+      keyChoice = next;
+      break;
+    }
+    case 5:
+      p.notices = !p.notices;
+      break;
+    case 6: {
+      std::wostringstream out;
+      out << limits.texts << L" " << limits.images << L" " << limits.files
+          << L" " << limits.image_bytes << L" " << limits.age_days;
+      editOption = 1;
+      p.form(5, L"文・画像・ファイル件数・画像B・日数", out.str());
+      return;
+    }
+    case 7: {
+      std::wstring lines;
+      for (auto &e : excluded)
+        lines += e + L"\r\n";
+      editOption = 2;
+      p.form(5, L"除外する EXE 名を 1 行に 1 件", lines);
+      return;
+    }
+    case 8:
+      temporary = !temporary;
+      memory.clear();
+      marked.clear();
+      queue.clear();
+      p.tab = 0;
+      status();
+      returnList();
+      return;
+    case 9:
+      english = !english;
+      break;
+    case 10:
+      menu(4);
+      return;
+    case 11:
+      showFolder(library->dir / "pictures");
+      return;
+    case 12:
+      menu(3);
+      return;
+    case 13:
+      p.form(
+          4, L"Clipvionyx  0.2.0 Preview",
+          L"Windows x64   /   SQLite "
+          L"3.55."
+          L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
+          L"で外部リンクを作成します。\r\nCtrl+Alt+V 呼出し（初期値）   F6 "
+          L"操作選択\r\nCtrl+C コピー   Enter 貼付   F2 ピン\r\nCtrl+N "
+          L"定型登録   Ctrl+E 編集\r\nCtrl+Shift+Enter 順送り   Ctrl+, 設定");
+      return;
+    }
+    savePrefs();
+    menu(0);
+    return;
+  }
+  if (toolPage == 1) {
+    if (i < 2) {
+      auto im = region(p.hwnd, i == 1);
+      if (!im)
+        return;
+      if (!i)
+        ocr(std::make_shared<Image>(std::move(*im)), 0);
+      else {
+        auto b = im->bytes.data() + 40;
+        p.form(4, L"取得した色",
+               colorText(wide(detail::hex({b[2], b[1], b[0], 255}, false))));
+      }
+    }
+    if (i == 2)
+      p.form(9, L"HEX または RGB を変換", L"#00766B");
+    if (i == 3)
+      p.form(3, L"テキスト加工");
+    if (i == 4) {
+      fifo = !fifo;
+      savePrefs();
+      menu(1);
+    }
+    if (i == 5)
+      combine(true);
+    if (i == 6)
+      command(58);
+    if (i == 7) {
+      queue.clear();
+      menu(1);
+    }
+    if (i == 8 || i == 9)
+      turnPage(i == 8);
+    if (i == 10) {
+      marked.clear();
+      returnList();
+    }
+    if (i == 11) {
+      p.pause();
+      menu(1);
+    }
+    if (i == 12)
+      menu(0);
+    if (i == 13)
+      quit();
+    return;
+  }
+  if (toolPage == 2 && working) {
+    if (temporary && i >= 6 && i < 10) {
+      p.notify(L"一時履歴からディスクには書き出せません");
+      return;
+    }
+    if (i <= 5) {
+      auto w = std::to_wstring(working->width),
+           h = std::to_wstring(working->height);
+      editOption = i;
+      p.form(7, p.options[i].second + L"   (" + w + L" × " + h + L")",
+             i == 5 ? L"0 0 Text" : (i == 1 ? L"" : L"0 0 ") + w + L" " + h);
+      return;
+    }
+    if (i == 6 || i == 7 || i == 8) {
+      auto path = root() / (i == 8 ? L"ImageSnippets" : L"Exports");
+      fs::create_directory(path);
+      detail::require(
+          !(GetFileAttributes(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
+      auto file =
+          path / (std::to_wstring(now()) + (i == 7 ? L".jpg" : L".png"));
+      atomic_save(file, encode(*working, i == 7));
+      if (i == 8) {
+        images();
+        p.notify(L"画像を登録しました");
+      } else
+        showFolder(path);
+      return;
+    }
+    if (i == 9) {
+      if (temporary) {
+        p.notify(L"一時モードでは保存できません");
+        return;
+      }
+      auto im = working;
+      if (!worker.submit(
+              [this, im](Store &db) {
+                return ack(
+                    db.append({now(), 0, "Clipvionyx", Origin::edited, *im}),
+                    L"編集画像を保存しました");
+              },
+              true))
+        issue();
+      return;
+    }
+    if (i == 10 && !p.rows.empty()) {
+      p.rows[p.index].image = working;
+      p.form(0, L"");
+      p.detail = true;
+    }
+    return;
+  }
+  if (toolPage == 3) {
+    if (i == 6) {
+      toolPage = 8;
+      p.options = {{L"キャンセル", L"履歴を保持"},
+                   {L"ピンを含め全削除", L"定型文・バックアップは保持"}};
+      p.form(6, L"保存履歴の削除  /  元に戻せません");
+      return;
+    }
+    if (i <= 1) {
+      p.notify(L"データを検証中…");
+      if (!worker.background(p.hwnd, [this, i] {
+            bool ok = true;
+            try {
+              backupData(library->dir, i == 1);
+            } catch (...) {
+              ok = false;
+            }
+            return [this, ok] {
+              p.notify(ok ? L"別フォルダーへの複製が完了しました"
+                          : L"複製できません。保存先とバックアップを確認");
+            };
+          }))
+        issue();
+      return;
+    }
+    if (i == 2)
+      showFolder(root());
+    if (i == 3) {
+      auto path = library->dir / "thumbnails";
+      detail::require(
+          !(GetFileAttributes(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
+      for (auto &file : fs::directory_iterator(path))
+        if (file.path().filename().wstring().size() == 79 &&
+            file.path().extension() == L".bmp" && file.is_regular_file())
+          fs::remove(file.path());
+      p.notify(L"キャッシュを消去しました");
+    }
+    if (i == 4)
+      images();
+    if (i == 5)
+      menu(0);
+    return;
+  }
+  if (toolPage == 4) {
+    if (!i)
+      startup(!startup(false, false), true);
+    menu(0);
+    return;
+  }
+  if (toolPage == 5) {
+    if (i == 5) {
+      editOption = 3;
+      p.form(5, L"コピー元のアプリ名（部分一致）", wide(sourceFilter));
+      return;
+    }
+    if (i == 6 || i == 7) {
+      if (i == 6)
+        period = period == 0 ? 1 : period == 1 ? 7 : period == 7 ? 30 : 0;
+      else
+        minChars = minChars == 0 ? 100 : minChars == 100 ? 500 : 0;
+      before[p.tab] = 0;
+      pages[p.tab].clear();
+      returnList();
+      return;
+    }
+    if (i == 3 || i == 4) {
+      turnPage(i == 3);
+      return;
+    }
+    if (i == 0) {
+      sourceFilter.clear();
+      period = 0;
+      minChars = 0;
+    }
+    pinnedOnly = i == 1;
+    p.muting = true;
+    SetWindowText(p.search, i == 2 ? L"https://" : L"");
+    p.muting = false;
+    before[p.tab] = 0;
+    pages[p.tab].clear();
+    returnList();
+  }
+}
+static Millis now() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+void showFolder(const fs::path &path) {
+  ShellExecute(p.hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+Action ack(Ack result, std::wstring text) {
+  return [this, ok = result.index() == 1, text] {
+    if (!ok) {
+      issue();
+      return;
+    }
+    returnList();
+    p.notify(text);
+  };
+}
+void command(int id) {
+  if (id >= 200) {
+    option(id - 200);
+    return;
+  }
+  if (id == 90) {
+    if (p.detail || p.page == 3 || p.page == 4) {
+      p.detail = false;
+      p.form(0, L"");
+      working.reset();
+      activePicture = 0;
+      if (p.tab == 1)
+        reload();
+    } else
+      returnList();
+    return;
+  }
+  if (id == 50) {
+    menu(0);
+    return;
+  }
+  if (id == 52) {
+    editing = 0;
+    p.form(2, L"定型文を作成");
+    return;
+  }
+  if (id == 53 && !p.rows.empty()) {
+    auto &row = p.rows[p.index];
+    if (p.tab == 3) {
+      editing = row.id;
+      p.form(2, L"定型文を編集", row.note, row.title, row.group);
+    } else if (p.tab == 0)
+      activate(5);
+    return;
+  }
+  if (id == 54) {
+    menu(5);
+    return;
+  }
+  if (id == 55) {
+    before[3] = 0;
+    pages[3].clear();
+    order = (order + 1) % 3;
+    savePrefs();
+    reload();
+    p.notify(order == 0   ? L"新しい順"
+             : order == 1 ? L"タイトル順"
+                          : L"グループ順");
+    return;
+  }
+  if (id == 56 && !p.rows.empty()) {
+    if (temporary || p.tab != 0) {
+      p.notify(L"複数選択は通常のテキスト履歴で利用できます");
+      return;
+    }
+    auto key = p.rows[p.index].id;
+    auto it = std::find(marked.begin(), marked.end(), key);
+    if (it != marked.end())
+      marked.erase(it);
+    else
+      marked.push_back(key);
+    p.rows[p.index].marked =
+        std::find(marked.begin(), marked.end(), key) != marked.end();
+    p.notify(std::to_wstring(marked.size()) + L" 件を選択");
+    p.refresh();
+    return;
+  }
+  if (id == 57) {
+    combine(false);
+    return;
+  }
+  if (id == 58) {
+    if (queue.empty()) {
+      if (marked.empty())
+        menu(1);
+      else
+        combine(true);
+    } else {
+      auto value = queue.front();
+      queue.pop_front();
+      copyText(value, true);
+    }
+    return;
+  }
+  if (id == 59) {
+    menu(1);
+    return;
+  }
+  if (p.detail && working && (id == 1 || id == 0)) {
+    if (!publish(p.hwnd, *working)) {
+      issue();
+      return;
+    }
+    if (!id && target.window && hasTray) {
+      auto seq = GetClipboardSequenceNumber();
+      hide();
+      if (target.paste(seq))
+        return;
+      p.show();
+    }
+    p.notify(L"コピーしました");
+    return;
+  }
+  if (id == 64 && working) {
+    menu(2);
+    return;
+  }
+  if (id == 65) {
+    ocr(working, activePicture);
+    return;
+  }
+  if (id == 66) {
+    showFolder(p.tab == 2 ? library->dir : library->dir / "pictures");
+    return;
+  }
+  if (id == 67) {
+    activate(67);
+    return;
+  }
+  if (id == 68) {
+    images();
+    return;
+  }
+  if (id >= 91 && id <= 97) {
+    auto body = p.field(2);
+    if (id == 95) {
+      copyText(body, true);
+      return;
+    }
+    if (id == 94) {
+      sourceTemplate = body;
+      std::wstring keys;
+      size_t pos = 0;
+      while ((pos = body.find(L"{{", pos)) != body.npos) {
+        auto end = body.find(L"}}", pos + 2);
+        if (end == body.npos)
+          break;
+        keys += body.substr(pos + 2, end - pos - 2) + L"=\r\n";
+        pos = end + 2;
+      }
+      if (keys.empty()) {
+        p.notify(L"本文に {{名前}} の形式で挿入してください");
+        return;
+      }
+      p.form(8, L"各行の = の右に値を入力", keys);
+      return;
+    }
+    if (id != 91) {
+      if (id == 92) {
+        auto a = body.find_first_not_of(L" \t\r\n　");
+        body =
+            a == body.npos
+                ? L""
+                : body.substr(a, body.find_last_not_of(L" \t\r\n　") - a + 1);
+      }
+      if (id == 93)
+        std::erase_if(body, [](auto c) { return c == 10 || c == 13; });
+      if (id == 96)
+        CharUpperBuff(body.data(), DWORD(body.size()));
+      if (id == 97)
+        CharLowerBuff(body.data(), DWORD(body.size()));
+      SetWindowText(p.fields[2], body.c_str());
+      return;
+    }
+    if (p.page == 4) {
+      copyText(body, false);
+      return;
+    }
+    if (p.page == 9) {
+      p.form(4, L"カラーコード", colorText(body));
+      return;
+    }
+    if (p.page == 8) {
+      std::wistringstream lines(body);
+      std::wstring line;
+      detail::Fields values;
+      while (std::getline(lines, line)) {
+        if (line.ends_with(L"\r"))
+          line.pop_back();
+        auto eq = line.find(L'=');
+        if (eq != line.npos)
+          values[utf8(line.substr(0, eq))] = utf8(line.substr(eq + 1));
+      }
+      p.form(4, L"展開結果",
+             wide(std::get<1>(detail::expand(utf8(sourceTemplate), values))));
+      return;
+    }
+    if (p.page == 7 && working) {
+      working = std::make_shared<Image>(transform(*working, editOption, body));
+      menu(2);
+      p.notify(L"編集を適用しました。保存で新しい履歴に追加");
+      return;
+    }
+    if (p.page == 5) {
+      if (editOption == 3) {
+        sourceFilter = utf8(body);
+        before[p.tab] = 0;
+        pages[p.tab].clear();
+        returnList();
+        return;
+      }
+      if (editOption == 2) {
+        std::vector<std::wstring> names;
+        std::wistringstream lines(body);
+        std::wstring line;
+        while (std::getline(lines, line)) {
+          if (line.ends_with(L"\r"))
+            line.pop_back();
+          if (!line.empty())
+            names.push_back(line);
+        }
+        auto b = utf8(body);
+        atomic_save(root() / "exclude.txt", Bytes(b.begin(), b.end()), true);
+        excluded = names;
+        menu(0);
+      } else {
+        Limits l;
+        std::wistringstream in(body);
+        detail::require(bool(in >> l.texts >> l.images >> l.files >>
+                             l.image_bytes >> l.age_days) &&
+                        body.find(L"-") == body.npos);
+        in >> std::ws;
+        detail::require(in.eof());
+        pendingLimits = l;
+        toolPage = 9;
+        p.options = {{L"キャンセル", L"現在の上限を保持"},
+                     {L"上限を適用", L"対象外の履歴は即時削除"}};
+        p.form(6, L"保存上限の変更  /  元に戻せません");
+      }
+      return;
+    }
+    if (body.empty() || temporary) {
+      p.notify(L"本文を入力し、一時モードを解除してください");
+      return;
+    }
+    if (p.page == 2) {
+      Snippet s{editing, utf8(p.field(1)), utf8(p.field(0)), utf8(body)};
+      if (s.name.empty()) {
+        p.notify(L"タイトルを入力してください");
+        return;
+      }
+      if (!worker.submit(
+              [this, s](Store &db) {
+                return ack(db.save(s), s.id ? L"定型文を更新しました"
+                                            : L"定型文を登録しました");
+              },
+              true))
+        issue();
+    } else if (p.page == 3) {
+      if (!worker.submit(
+              [this, text = utf8(body)](Store &db) {
+                return ack(
+                    db.append({now(), 0, "Clipvionyx", Origin::edited, text}),
+                    L"新しい履歴に保存しました");
+              },
+              true))
+        issue();
+    }
+    return;
+  }
+  if (id <= 5)
+    activate(id);
+}

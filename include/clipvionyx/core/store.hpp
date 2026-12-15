@@ -15,64 +15,104 @@ enum class Encoding { png, dib_v5, dib };
 enum class Operation { unknown, copy, cut };
 enum class FileType { unknown, file, folder };
 struct Image {
-    Encoding format;
-    std::uint32_t width, height;
-    std::vector<std::uint8_t> bytes;
+  Encoding format;
+  std::uint32_t width, height;
+  std::vector<std::uint8_t> bytes;
 };
 struct Item {
-    std::string path, name;
-    FileType type = FileType::unknown;
-    std::optional<std::uint64_t> size;
+  std::string path, name;
+  FileType type = FileType::unknown;
+  std::optional<std::uint64_t> size;
 };
-struct Files { Operation operation; std::vector<Item> items; };
+struct Files {
+  Operation operation;
+  std::vector<Item> items;
+};
 using Payload = std::variant<std::string, Image, Files>;
 struct Event {
-    Millis utc_ms;
-    std::uint32_t sequence;
-    std::string source;
-    Origin origin;
-    Payload payload;
+  Millis utc_ms;
+  std::uint32_t sequence;
+  std::string source;
+  Origin origin;
+  Payload payload;
 };
-enum class Error { invalid, busy, denied, full, corrupt, unsupported, missing, io, internal };
-struct Failure { Error code; int native_code = 0; };
-template<class T> using Result = std::variant<Failure, T>;
-struct Committed { Id id; };
+enum class Error {
+  invalid,
+  busy,
+  denied,
+  full,
+  corrupt,
+  unsupported,
+  missing,
+  io,
+  internal
+};
+struct Failure {
+  Error code;
+  int native_code = 0;
+};
+template <class T> using Result = std::variant<Failure, T>;
+struct Committed {
+  Id id;
+};
 using Ack = Result<Committed>;
 struct Query {
-    std::string contains;
-    Id before = 0;
-    std::uint32_t limit = 36;
-    bool pinned_only = false;
+  std::string contains;
+  Id before = 0;
+  std::uint32_t limit = 36;
+  bool pinned_only = false;
+  std::string source;
+  Millis since = 0;
+  std::uint32_t min_chars = 0;
+  int snippet_order = 0;
+  Id offset = 0;
 };
 struct Row {
-    Id id;
-    Millis utc_ms;
-    std::string source, preview;
-    bool pinned;
-    std::uint32_t width, height, item_count;
-    Operation operation;
+  Id id;
+  Millis utc_ms;
+  std::string source, preview;
+  bool pinned;
+  std::uint32_t width, height, item_count;
+  Operation operation;
 };
-struct Snippet { Id id; std::string group, name, text; };
+struct Snippet {
+  Id id;
+  std::string group, name, text;
+};
 struct Limits {
-    std::uint64_t texts = 10000, images = 5000, files = 10000;
-    std::uint64_t image_bytes = 2500000000ULL, age_days = 0;
+  std::uint64_t texts = 10000, images = 5000, files = 10000;
+  std::uint64_t image_bytes = 2500000000ULL, age_days = 0;
 };
-struct Usage { std::uint64_t texts, images, files, image_bytes, disk_bytes; };
+struct Usage {
+  std::uint64_t texts, images, files, image_bytes, disk_bytes;
+};
+class Pictures {
+public:
+  virtual ~Pictures() = default;
+  virtual std::string put(const Image &, Millis) = 0;
+  virtual std::vector<std::uint8_t> get(const std::string &, Encoding) = 0;
+  virtual bool drop(const std::string &) = 0;
+};
 class Store {
 public:
-    virtual ~Store() = default;
-    virtual Ack append(const Event&) = 0;
-    virtual Result<std::vector<Row>> list(Kind, const Query&) = 0;
-    virtual Result<Event> read(Id) = 0;
-    virtual Ack pin(Id, bool) = 0;
-    virtual Ack erase(Id) = 0;
-    virtual Ack reused(Id, Millis utc_ms) = 0;
-    virtual Result<std::vector<Snippet>> snippets(const Query&) = 0;
-    virtual Ack save(const Snippet&) = 0;
-    virtual Ack erase_snippet(Id) = 0;
-    virtual Result<Limits> limits() = 0;
-    virtual Ack configure(const Limits&) = 0;
-    virtual Result<Usage> usage() = 0;
+  virtual ~Store() = default;
+  virtual Result<std::string> picture(Id) = 0;
+  virtual Ack annotate(Id, const std::string &) = 0;
+  virtual Ack append(const Event &) = 0;
+  virtual Result<std::vector<Row>> list(Kind, const Query &) = 0;
+  virtual Result<Event> read(Id) = 0;
+  virtual Ack pin(Id, bool) = 0;
+  virtual Ack clear_history() = 0;
+  virtual Ack erase(Id) = 0;
+  virtual Ack reused(Id, Millis utc_ms) = 0;
+  virtual Result<std::vector<Snippet>> snippets(const Query &) = 0;
+  virtual Ack save(const Snippet &) = 0;
+  virtual Ack erase_snippet(Id) = 0;
+  virtual Result<Limits> limits() = 0;
+  virtual Ack configure(const Limits &) = 0;
+  virtual Result<Usage> usage() = 0;
 };
-Result<std::unique_ptr<Store>> open_store(const std::string& absolute_data_dir_utf8);
+Result<std::unique_ptr<Store>>
+open_store(const std::string &absolute_data_dir_utf8,
+           Pictures *pictures = nullptr);
 } // namespace clipvionyx

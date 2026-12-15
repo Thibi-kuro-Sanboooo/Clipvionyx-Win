@@ -142,7 +142,7 @@ public:
   }
   void expect(Error code = Error::corrupt) { require(next(), code); }
   Id num(int i = 0) { return sqlite3_column_int64(stmt.get(), i); }
-  std::uint32_t small(int i) {
+  std::uint32_t unsigned32(int i) {
     auto v = num(i);
     require(v >= 0 && v <= UINT32_MAX, Error::corrupt);
     return static_cast<std::uint32_t>(v);

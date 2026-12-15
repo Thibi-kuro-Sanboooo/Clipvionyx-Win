@@ -1,4 +1,8 @@
 # 共通基準 v1
+
+## Windows 拡張 v2（v0.2.0、下記 v1 より優先）
+open_store に Pictures を注入する。提供側は Store の解放まで生存させ、put/get/drop と保存先の検証を担当。v2 の DB 単独スナップショットは禁止。Windows のバックアップは原画像も対象。従来のプロバイダーなし経路は v1 テスト互換用。Store::clear_history はピンを含む history のみ削除。Query の拡張項目と型は include/clipvionyx/core/store.hpp を正とし双方を同一ソースで再ビルドする。
+
 dev/windows の初回契約コミットから別枝を作成。Cloud は src/core と tests/core のみで CMakeLists.txt を追加。clip_core (STATIC) は PUBLIC clip_contract、PRIVATE clip_sqlite をリンクし、clipvionyx::open_store を実装。tests/core で add_test。Windows はその他を管理。ABI は同一ビルド内、DLL 越しに STL を渡さない。
 
 ## ビルド

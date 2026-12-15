@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <windows.h>
+#include <psapi.h>
 namespace fs = std::filesystem;
 struct Child {
   PROCESS_INFORMATION pi{};
@@ -65,6 +66,7 @@ int wmain(int argc, wchar_t **argv) {
       CreateDesktop(station.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
   if (!desktop || !SetThreadDesktop(desktop))
     return 4;
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   auto loc =
       fs::path(self).parent_path() / L"runtime-test" / station / L"試験 先";
   if (!fs::create_directories(loc / L"data"))
@@ -136,9 +138,100 @@ int wmain(int argc, wchar_t **argv) {
     if (!awaitRows(loc, 1 - pass, "SELECT pinned FROM history WHERE kind=0"))
       return 19;
     if (pass) {
+      int view = 0;
+      auto click = [&](int x, int y) {
+        RECT r{};
+        GetClientRect(h, &r);
+        HDC dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader = {40, r.right, -r.bottom, 1, 32};
+        void *raw = nullptr;
+        auto bmp =
+            CreateDIBSection(dc, &info, DIB_RGB_COLORS, &raw, nullptr, 0);
+        auto old = SelectObject(dc, bmp);
+        BOOL ok = PrintWindow(h, dc, PW_CLIENTONLY);
+        GdiFlush();
+        auto size = r.right * r.bottom * 4;
+        BITMAPFILEHEADER header{0x4d42, DWORD(size + 54), 0, 0, 54};
+        auto path = L"screen" + std::to_wstring(view++) + L".bmp";
+        if (auto f = _wfopen(path.c_str(), L"wb")) {
+          fwrite(&header, 1, 14, f);
+          fwrite(&info.bmiHeader, 1, 40, f);
+          fwrite(raw, 1, size, f);
+          fclose(f);
+        }
+        printf("%d x %d DPI %d print %d\n", r.right, r.bottom,
+               GetDpiForWindow(h), ok);
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        auto dpi = MulDiv(r.right, 96, 524);
+        SendMessage(h, WM_LBUTTONUP, 0,
+                    MAKELPARAM(MulDiv(x, dpi, 96), MulDiv(y, dpi, 96)));
+        Sleep(300);
+      };
+      Sleep(400);
+      click(364, 65);
+      click(84, 114);
+      if (!fs::exists(loc / L"preferences.txt"))
+        return 25;
+      click(442, 68);
+      click(450, 64);
+      click(242, 489);
+      std::vector<HWND> inputs;
+      for (HWND it = GetWindow(h, GW_CHILD); it;
+           it = GetWindow(it, GW_HWNDNEXT))
+        if (IsWindowVisible(it))
+          inputs.push_back(it);
+      if (inputs.size() != 3)
+        return 26;
+      for (int j = 0; j < 3; j++)
+        SendMessage(inputs[j], WM_SETTEXT, 0,
+                    (LPARAM)(j == 0   ? L"タイトル"
+                             : j == 1 ? L"業務"
+                                      : L"本文"));
+      click(72, 490);
+      if (!awaitRows(loc, 1, "SELECT count(*) FROM snippets"))
+        return 27;
+      click(340, 490);
+      click(440, 69);
+      click(456, 489);
+      if (!awaitRows(loc, 0, "SELECT count(*) FROM snippets"))
+        return 28;
       for (int i = 0; i < 3; i++) {
         SendMessage(h, WM_KEYDOWN, VK_TAB, 0);
         Sleep(220);
+      }
+      if (GetEnvironmentVariable(L"CLIP_IDLE_TEST", nullptr, 0)) {
+        ShowWindow(h, SW_HIDE);
+        Sleep(1000);
+        auto cpu = [&]() {
+          FILETIME a{}, b{}, k{}, u{};
+          GetProcessTimes(app.pi.hProcess, &a, &b, &k, &u);
+          return (ULONGLONG(k.dwHighDateTime) << 32) + k.dwLowDateTime +
+                 (ULONGLONG(u.dwHighDateTime) << 32) + u.dwLowDateTime;
+        };
+        auto start = cpu();
+        auto tick = GetTickCount64();
+        Sleep(300000);
+        double usage = (cpu() - start) * 0.01 / (GetTickCount64() - tick) /
+                       GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        PROCESS_MEMORY_COUNTERS_EX mem{};
+        mem.cb = sizeof(mem);
+        GetProcessMemoryInfo(app.pi.hProcess, (PROCESS_MEMORY_COUNTERS *)&mem,
+                             sizeof(mem));
+        std::vector<ULONG_PTR> buffer(131072);
+        auto ws = (PSAPI_WORKING_SET_INFORMATION *)buffer.data();
+        size_t priv = 0;
+        if (QueryWorkingSet(app.pi.hProcess, ws,
+                            DWORD(buffer.size() * sizeof(ULONG_PTR))))
+          for (size_t i = 0; i < ws->NumberOfEntries; i++)
+            if (!ws->WorkingSetInfo[i].Shared)
+              ++priv;
+        printf("hidden paused 300s CPU %.5f%% cores %lu private %zu privateWS "
+               "%zu totalWS %zu\n",
+               usage, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
+               mem.PrivateUsage, priv * 4096, mem.WorkingSetSize);
       }
       PostMessage(h, WM_CLOSE, 0, 0);
       if (WaitForSingleObject(app.pi.hProcess, 5000) != WAIT_OBJECT_0)

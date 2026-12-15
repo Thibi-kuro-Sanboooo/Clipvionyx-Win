@@ -36,7 +36,8 @@ END;
 )sql";
 inline void verify(sqlite3 *db) {
   require(scalar(db, "PRAGMA application_id") == application &&
-              scalar(db, "PRAGMA user_version") == 1,
+              (scalar(db, "PRAGMA user_version") == 1 ||
+               scalar(db, "PRAGMA user_version") == 2),
           Error::unsupported);
   require(scalar(db, "SELECT count(*) FROM sqlite_schema WHERE name IN "
                      "('settings','content','history','metadata','snippets','"

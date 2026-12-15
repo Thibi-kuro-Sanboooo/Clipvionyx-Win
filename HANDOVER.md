@@ -1,5 +1,8 @@
 # HANDOVER — Clipvionyx-Win
 
+## v0.2.0 Preview
+Windows 統合枝で dev/cloud-core 11e870931592aefac537340dcb3d0a247a3b2213 の統合済み実装を拡張。現行の仕様・試験範囲と次工程は [機能別状況](docs/STATUS.md) を参照。以下の旧版の情報は当時の記録。
+
 ## 現在地
 - 2026-12-15: 新規製品の初期設計。アプリ本体は未実装。ビルド・実機試験・成果物は未作成。
 - 製品名: Clipvionyx、EXE候補: Clipvionyx.exe。初回実装版候補: v0.1.0 Preview。

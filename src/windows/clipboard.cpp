@@ -1,4 +1,4 @@
-#include "clipboard.hpp"
+#include "media.hpp"
 #include <chrono>
 #include <filesystem>
 #include <shellapi.h>
@@ -184,6 +184,7 @@ bool publish(HWND hwnd, const Payload &payload) {
   const void *src;
   size_t n;
   UINT format;
+  Bytes fallback;
   if (auto str = std::get_if<std::string>(&payload)) {
     s = wide(*str);
     if (s.empty() || s.find(L'\0') != s.npos)
@@ -197,6 +198,13 @@ bool publish(HWND hwnd, const Payload &payload) {
     format = im->format == Encoding::png      ? RegisterClipboardFormat(L"PNG")
              : im->format == Encoding::dib_v5 ? CF_DIBV5
                                               : CF_DIB;
+    if (im->format == Encoding::png) {
+      try {
+        fallback = raster(*im).bytes;
+      } catch (...) {
+        return false;
+      }
+    }
     src = im->bytes.data();
     n = im->bytes.size();
   } else
@@ -213,8 +221,20 @@ bool publish(HWND hwnd, const Payload &payload) {
   GlobalUnlock(mem);
   if (OpenClipboard(hwnd)) {
     Close close;
-    if (EmptyClipboard() && SetClipboardData(format, mem))
+    if (EmptyClipboard() && SetClipboardData(format, mem)) {
+      if (!fallback.empty()) {
+        auto second = GlobalAlloc(GMEM_MOVEABLE, fallback.size());
+        auto target = second ? GlobalLock(second) : nullptr;
+        if (target) {
+          memcpy(target, fallback.data(), fallback.size());
+          GlobalUnlock(second);
+          if (!SetClipboardData(CF_DIB, second))
+            GlobalFree(second);
+        } else if (second)
+          GlobalFree(second);
+      }
       return true;
+    }
   }
   GlobalFree(mem);
   return false;
