@@ -41,3 +41,9 @@ Cloud 起点は dev/windows の 7492088d4f18666e3ed1f04acc6929284269beeb。Windo
 2026-12-15 dev/windows に Cloud 11e870931592aefac537340dcb3d0a247a3b2213 の src/core と tests/core を取り込み。共通起点 7492088d4f18666e3ed1f04acc6929284269beeb。旧 v0.1.0 の操作確認専用状態を更新。実行版は Clipvionyx.exe と README.txt。BUILDING.md と packaging/README.txt を参照。
 Windows x64 Release で共通機能・追加処理・故障・大量データの試験成功。合成10万件の Store 呼出しから ACK まで p95 2.33 ms、1080p DIB 233.97 ms、10万件検索 114.73 ms。通知から表示完了までの値ではない。製品EXEは隔離デスクトップの合成 DB で起動し、ピンの COMMIT を別接続で確認後に試験子だけ強制終了。日本語パスに移動して再起動・解除・タブ操作・通常終了成功。形式別試験はテスト用メモリを使用。
 次回は実際の通知、ホットキー、トレイ復帰、別アプリとの貼付と除外、長時間常駐負荷、実モニターの DPI/IME、実機での書込監査と障害復帰を優先。電源断は保証しない。長文全体表示・画像原寸スクロール、定型文編集、管理設定、OCR、暗号化等は未完成。Stable と正式配布は未承認。
+
+### v0.1.1 Preview 実機確認用 ZIP 検証
+ソース d133401c27543f371db670eb3888e715ddae867b。Windows 11 build 26300、MSVC 19.44、SDK 26100、CMake 3.31.6、Ninja。最終 BuildKit ZIP を日本語・空白を含む新規パスに展開し BUILD.bat で8/8成功、Runtime 自動生成。10万件試験は別実行。日本語パスでの CMake 異常終了はビルド中だけ展開先に subst の別名を付けて回避。Runtime に別名不要。ZIP 内容は製品 EXE (1712128 bytes) と README.txt のみ。展開後 EXE とビルド原本の SHA-256 一致、インポートは OS DLL のみ、展開した製品でも runtime_isolated 成功。独立した Windows クリップボード用ステーション作成はアクセス拒否のため、通常デスクトップの実データを使用せず、形式試験と監視停止中の隔離デスクトップ試験に分離。実環境のクリップボード往復は未検証。
+
+    410336ccf3a8deacd6507d65bf31f3180990e3efd11a2669dbb5024bfa307b5c  Clipvionyx-v0.1.1-Preview-BuildKit-win-x64.zip
+    e895d308a3237fcdb6f330b980a907867cf0804c875113fe969ba210749200a2  Clipvionyx-v0.1.1-Preview-Runtime-win-x64.zip
