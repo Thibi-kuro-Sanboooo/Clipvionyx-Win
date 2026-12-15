@@ -21,3 +21,10 @@ Windowsネイティブ担当が共有契約・UI・OS連携・統合・実行版
 
 ## 2026-12-15 Windows 共有基盤（上記の初期状態を更新）
 main 49b9b78 から dev/windows。docs/CONTRACT.md と include/clipvionyx/core/store.hpp が初回基準。Cloud は基準コミットから別枝で src/core と tests/core に着手。Windows 11 build 26300 x64、MSVC 19.44、SDK 26100、CMake 3.31.6、BUILD.bat Release で契約・固定SQLiteの検査 1/1 成功。Linux、保存実装、製品EXE、性能・耐久性は未検証。
+
+## Windows 段階0 追加検証
+Cloud 起点は dev/windows の 7492088d4f18666e3ed1f04acc6929284269beeb。Windows 実装は src/windows、検査は tests/windows、手順は BUILDING.md。製品には native_link 用の失敗応答や PanelLab の合成データをリンクしない。Cloud 側の変更なし。
+- Release x64 CTest 3/3 成功。契約、UTF-8、画像境界、合成4画面のDirect2D描画 (96/120/144/192 DPI)、非表示HWNDのタブ・検索、36件のスクロール位置とキー選択を検査。試験のDPI座標と合成タイトルの余白を修正後再試験。明暗の描画は目視確認。入力欄の実画面、IME、UI Automation、物理モニターの受入は未完。
+- 独立 SQLite 3.55.0 WAL/FULL 合成100件の単発計測 p50 1.208 ms、p95 1.899 ms。試験子プロセスを未確定1件の途中で強制終了し、再開後100件の内容を確認。製品の保存ACK・電源断・性能合格を意味しない。
+- Win32 ホストはコンパイルとリンクのみ。クリップボード取得・再出力、除外、貼付、常駐、単一起動の実機検証は未実施。PNG単独出力の互換性、DIB対応範囲、遅延レンダリング、認証画面等の宛先保護、再利用日時、終了時失敗通知も要検査。製品の即時保存・移行・常駐計測は未判定。
+- 次は Cloud 成果SHAの差分とテストを確認し、承認範囲内で統合。設定・管理画面、定型文編集、ピン等の操作導線、原寸スクロール、完全な長文表示、ショートカット変更、OCR等は未完。ROADMAP と TEST-PLAN を継続。v0.1.0 は操作確認専用。正式な製品Previewは未発行。

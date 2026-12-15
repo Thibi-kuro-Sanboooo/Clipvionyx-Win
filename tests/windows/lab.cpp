@@ -1,0 +1,149 @@
+#include "clipboard.hpp"
+#include <cstdio>
+#include <objbase.h>
+using namespace clipvionyx;
+static Image sample() {
+  Image im{Encoding::dib, 96, 64, {}};
+  BITMAPINFOHEADER h{40, 96, 64, 1, 32};
+  im.bytes.resize(40 + 96 * 64 * 4);
+  memcpy(im.bytes.data(), &h, 40);
+  for (int y = 0; y < 64; y++)
+    for (int x = 0; x < 96; x++) {
+      DWORD pixel = (x - 68) * (x - 68) + (y - 43) * (y - 43) < 85 ? 0xffdd84
+                    : y < 32 - abs(x - 30) / 2                     ? 0x176856
+                    : y < 36 - abs(x - 72) / 2                     ? 0x58ae94
+                                                                   : 0x92cfea;
+      memcpy(im.bytes.data() + 40 + (y * 96 + x) * 4, &pixel, 4);
+    }
+  return im;
+}
+static bool draw(Panel &p, int dpi) {
+  p.dpi = dpi;
+  int w = MulDiv(width, dpi, 96), h = MulDiv(height, dpi, 96);
+  HDC dc = CreateCompatibleDC(nullptr);
+  BITMAPINFO bi{};
+  bi.bmiHeader = {40, w, -h, 1, 32};
+  void *pixels = nullptr;
+  auto b = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &pixels, nullptr, 0);
+  auto old = SelectObject(dc, b);
+  bool ok = b && p.render(dc, w, h);
+  GdiFlush();
+  if (ok) {
+    BITMAPFILEHEADER header{0x4d42, DWORD(w * h * 4 + 54), 0, 0, 54};
+    auto name = L"panel-" + std::to_wstring(dpi) + L".bmp";
+    auto file = _wfopen(name.c_str(), L"wb");
+    if (!file)
+      return false;
+    fwrite(&header, 14, 1, file);
+    fwrite(&bi.bmiHeader, 40, 1, file);
+    ok = fwrite(pixels, 4, w * h, file) == size_t(w * h);
+    fclose(file);
+  }
+  SelectObject(dc, old);
+  DeleteObject(b);
+  DeleteDC(dc);
+  return ok;
+}
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
+  if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+    return 1;
+  Panel p;
+  p.lab = true;
+  p.status = L"操作テスト  /  合成データ";
+  p.hide = []() { PostQuitMessage(0); };
+  p.pause = [&]() {
+    p.dark = !p.dark;
+    p.refresh();
+  };
+  p.activate = [&](int) {
+    p.detail = !p.detail;
+    p.refresh();
+  };
+  p.reload = [&]() {
+    p.rows.clear();
+    p.detail = false;
+    const wchar_t *texts[] = {
+        L"本日の議事録を共有します。",
+        L"https://example.org/design/quick-panel",
+        L"レビュー用の資料を更新しました。",
+        L"const auto result = store.read(id);",
+        L"次回の打ち合わせは金曜日の午前です。",
+        L"仕様書  /  検索とキーボード操作",
+        L"すべての変更点を確認しました。",
+        L"Release build  •  x64",
+        L"長い日本語の文章と英数字を含む表示の省略処理を検査します。"};
+    wchar_t q[257]{};
+    if (p.search)
+      GetWindowText(p.search, q, 257);
+    for (int i = 0; i < 36; i++) {
+      Entry r{i + 1, texts[i % 9],
+              L"メモ   ·   " + std::to_wstring(i + 1) + L" 分前"};
+      if (p.tab == 1) {
+        r.image = std::make_shared<Image>(sample());
+        r.title = L"風景 " + std::to_wstring(i + 1);
+        r.note = L"96 × 64";
+      }
+      if (p.tab == 2) {
+        r.title = L"資料_" + std::to_wstring(i + 1) + L".zip";
+        r.note = i % 2 ? L"切り取り  ·  1 件" : L"コピー  ·  1 件";
+      }
+      if (p.tab == 3) {
+        r.note = r.title;
+        r.title = L"返信例 " + std::to_wstring(i + 1);
+      }
+      if (r.title.find(q) != std::wstring::npos)
+        p.rows.push_back(r);
+    }
+    p.select(0);
+  };
+  p.reload();
+  if (!wcscmp(arg, L"--render")) {
+    if (wide(utf8(L"日本語📎")) != L"日本語📎" || p.hit(30, 149) != 10 ||
+        p.hit(425, 65) != 3)
+      return 2;
+    for (int d : {96, 120, 144, 192}) {
+      p.tab = d == 96 ? 0 : d == 120 ? 1 : d == 144 ? 2 : 3;
+      p.reload();
+      p.dark = d == 120 || d == 192;
+      if (!draw(p, d))
+        return 3;
+    }
+    p.select(35);
+    if (p.first != 27 || p.hit(33, 447) != 45)
+      return 4;
+    p.select(0);
+    p.key(VK_DOWN);
+    auto valid = sample();
+    if (!parse_image(valid.bytes, Encoding::dib) ||
+        parse_image(valid.bytes, Encoding::dib_v5))
+      return 7;
+    valid.bytes.resize(42);
+    if (parse_image(valid.bytes, Encoding::dib) ||
+        parse_image(valid.bytes, Encoding::png))
+      return 8;
+    if (p.index != 1)
+      return 5;
+    p.create();
+    if (!p.hwnd || !p.search)
+      return 9;
+    SendMessage(p.hwnd, WM_LBUTTONUP, 0,
+                MAKELPARAM(MulDiv(150, p.dpi, 96), MulDiv(68, p.dpi, 96)));
+    if (p.tab != 1)
+      return 10;
+    if (p.rows.size() != 36)
+      return 13;
+    SetWindowText(p.search, L"該当なし");
+    if (!p.rows.empty())
+      return 11;
+    SetWindowText(p.search, L"風景 2");
+    if (p.rows.size() != 11)
+      return 12;
+    DestroyWindow(p.hwnd);
+    return 0;
+  }
+  p.create();
+  if (!p.hwnd || !p.search)
+    return 6;
+  p.show();
+  return p.run();
+}
