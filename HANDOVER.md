@@ -15,3 +15,6 @@
 
 ## 初回ビルド基準
 前回配布版: N/A。ツールチェーン・依存・BuildKit・配布物SHA: 未確定/未生成。実機合格項目: なし。
+
+## 分業設計の追加（2026-12-15）
+Windowsネイティブ担当が共有契約・UI・OS連携・統合・実行版、Cloud担当がSQLite等の共通層と試験を担当する。詳細・着手順はdocs/DEVELOPMENT-SPLIT.mdと担当別指示（CODEX-WINDOWS.md / CODEX-CLOUD.md）。Windows担当による初期基準SHAの公開後にCloud着手。現時点では実装・担当枝の作成は未着手。

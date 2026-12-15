@@ -31,3 +31,9 @@ Windows向けの軽量・完全ポータブルなクリップボード管理／�
 [Clibor](https://chigusa-web.com/clibor/) の素早い履歴再利用と [Paco](https://paco.tools/ja) の統合的な作業効率化を参考にした独立製品です。各製品の公式サイトに掲載された機能・操作の考え方を参考にし、コード・画像・アイコン・固有の外観は無断流用しません。両製品との提携・公式移植を意味しません。第三者依存のライセンスと再配布条件は実装・配布前に確認します。
 
 公開リポジトリですが、本プロジェクトのライセンスは未決定です。公開されていること自体は、コードの自由利用・再配布を許諾するものではありません。
+
+## 共同開発（Windows / Cloud）
+
+- [担当分担・合流手順](docs/DEVELOPMENT-SPLIT.md)
+- [Windows Codex用指示](docs/CODEX-WINDOWS.md)
+- [Codex Cloud用指示](docs/CODEX-CLOUD.md)
