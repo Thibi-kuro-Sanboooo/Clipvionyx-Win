@@ -49,3 +49,4 @@
 *.suo
 Thumbs.db
 Desktop.ini
+/vendor/

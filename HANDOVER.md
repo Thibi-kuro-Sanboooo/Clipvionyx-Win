@@ -18,3 +18,6 @@
 
 ## 分業設計の追加（2026-12-15）
 Windowsネイティブ担当が共有契約・UI・OS連携・統合・実行版、Cloud担当がSQLite等の共通層と試験を担当する。詳細・着手順はdocs/DEVELOPMENT-SPLIT.mdと担当別指示（CODEX-WINDOWS.md / CODEX-CLOUD.md）。Windows担当による初期基準SHAの公開後にCloud着手。現時点では実装・担当枝の作成は未着手。
+
+## 2026-12-15 Windows 共有基盤（上記の初期状態を更新）
+main 49b9b78 から dev/windows。docs/CONTRACT.md と include/clipvionyx/core/store.hpp が初回基準。Cloud は基準コミットから別枝で src/core と tests/core に着手。Windows 11 build 26300 x64、MSVC 19.44、SDK 26100、CMake 3.31.6、BUILD.bat Release で契約・固定SQLiteの検査 1/1 成功。Linux、保存実装、製品EXE、性能・耐久性は未検証。

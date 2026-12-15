@@ -1,0 +1,78 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace clipvionyx {
+using Id = std::int64_t;
+using Millis = std::int64_t;
+enum class Kind { text, image, files };
+enum class Origin { clipboard, edited };
+enum class Encoding { png, dib_v5, dib };
+enum class Operation { unknown, copy, cut };
+enum class FileType { unknown, file, folder };
+struct Image {
+    Encoding format;
+    std::uint32_t width, height;
+    std::vector<std::uint8_t> bytes;
+};
+struct Item {
+    std::string path, name;
+    FileType type = FileType::unknown;
+    std::optional<std::uint64_t> size;
+};
+struct Files { Operation operation; std::vector<Item> items; };
+using Payload = std::variant<std::string, Image, Files>;
+struct Event {
+    Millis utc_ms;
+    std::uint32_t sequence;
+    std::string source;
+    Origin origin;
+    Payload payload;
+};
+enum class Error { invalid, busy, denied, full, corrupt, unsupported, missing, io, internal };
+struct Failure { Error code; int native_code = 0; };
+template<class T> using Result = std::variant<Failure, T>;
+struct Committed { Id id; };
+using Ack = Result<Committed>;
+struct Query {
+    std::string contains;
+    Id before = 0;
+    std::uint32_t limit = 36;
+    bool pinned_only = false;
+};
+struct Row {
+    Id id;
+    Millis utc_ms;
+    std::string source, preview;
+    bool pinned;
+    std::uint32_t width, height, item_count;
+    Operation operation;
+};
+struct Snippet { Id id; std::string group, name, text; };
+struct Limits {
+    std::uint64_t texts = 10000, images = 5000, files = 10000;
+    std::uint64_t image_bytes = 2500000000ULL, age_days = 0;
+};
+struct Usage { std::uint64_t texts, images, files, image_bytes, disk_bytes; };
+class Store {
+public:
+    virtual ~Store() = default;
+    virtual Ack append(const Event&) = 0;
+    virtual Result<std::vector<Row>> list(Kind, const Query&) = 0;
+    virtual Result<Event> read(Id) = 0;
+    virtual Ack pin(Id, bool) = 0;
+    virtual Ack erase(Id) = 0;
+    virtual Ack reused(Id, Millis utc_ms) = 0;
+    virtual Result<std::vector<Snippet>> snippets(const Query&) = 0;
+    virtual Ack save(const Snippet&) = 0;
+    virtual Ack erase_snippet(Id) = 0;
+    virtual Result<Limits> limits() = 0;
+    virtual Ack configure(const Limits&) = 0;
+    virtual Result<Usage> usage() = 0;
+};
+Result<std::unique_ptr<Store>> open_store(const std::string& absolute_data_dir_utf8);
+} // namespace clipvionyx
