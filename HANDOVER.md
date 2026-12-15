@@ -3,7 +3,18 @@
 ## v0.2.0 Preview
 Windows 統合枝で dev/cloud-core 11e870931592aefac537340dcb3d0a247a3b2213 の統合済み実装を拡張。現行の仕様・試験範囲と次工程は [機能別状況](docs/STATUS.md) を参照。以下の旧版の情報は当時の記録。
 
-## 現在地
+### 2026-12-15 配布候補の検証
+ソース 034eb74c9cce2a3c0175ae5a507f0031d01d95b3。Windows x64、VS 2022 MSVC 14.44 / SDK 26100、CMake + Ninja、Release /MT。日本語と空白を含む新規パスに BuildKit を展開し BUILD.bat で 9/9 成功（10.07 秒、負荷試験を除く）。Runtime ZIP の CRC、製品 EXE の版とビルド原本との一致、OS DLL のみの直接依存を確認。別パスに展開した製品で runtime_isolated 成功。144 DPI で設定・定型文画面を描画。
+
+- Runtime ZIP SHA-256 1936b62f3325ac2f2520e28b2e79f4c0747286cf360234c90c12da9ee588229a
+- BuildKit ZIP SHA-256 5809982d3d02971c5e5dc1d9e0661190fe4117db43a568f88865969c1f7fb082
+- EXE 2118144 bytes SHA-256 ccdf37868bb3d63e76f67d2354e7f228b8fe4dbb56c3bfffb84f03370b9a539f
+
+開発中の core_scale を別途実行して成功。合成テキスト10万件で希少な日本語検索 p95 99.84 ms、保存 p95 2.26 ms。旧互換ストアの1080p保存 p95 232.29 ms は外部画像方式の性能を示さない。開発中の隔離デスクトップで非表示・監視停止300秒、CPU 0.00195%（16論理CPUで正規化）、private bytes 15454208、private WS 7380992。通常監視中の製品性能は未判定。
+
+独立したウィンドウステーションへのアクセス制約のため、通常のクリップボードを触らず監視停止の隔離試験と形式試験に限定。日本語 OCR は合成例で6文字、末尾の数字不一致。英語は利用不可。認識精度は試験の合否に含めない。実アプリ間の監視・貼付、英語環境、長時間負荷と STATUS の残件を優先する。正式版承認なし。
+
+## 初期設計時点
 - 2026-12-15: 新規製品の初期設計。アプリ本体は未実装。ビルド・実機試験・成果物は未作成。
 - 製品名: Clipvionyx、EXE候補: Clipvionyx.exe。初回実装版候補: v0.1.0 Preview。
 - 正本: docs/DESIGN-INTENT.md / ARCHITECTURE.md / UI-UX.md / ROADMAP.md / TEST-PLAN.md。
