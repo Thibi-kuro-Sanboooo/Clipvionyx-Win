@@ -8,6 +8,9 @@ target_link_libraries(native PUBLIC clip_contract d2d1 dwrite windowscodecs ole3
 add_library(host OBJECT host.cpp)
 target_link_libraries(host PUBLIC native)
 if(TARGET clip_core)
-  add_executable(Clipvionyx WIN32)
-  target_link_libraries(Clipvionyx PRIVATE host clip_core)
+  execute_process(COMMAND powershell.exe -NoProfile -NonInteractive -Command
+    "[IO.File]::WriteAllBytes('mark.ico',[Convert]::FromBase64String([IO.File]::ReadAllText('mark.b64')))"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+  add_executable(Clipvionyx WIN32 product.rc $<TARGET_OBJECTS:host>)
+  target_link_libraries(Clipvionyx PRIVATE native clip_core)
 endif()

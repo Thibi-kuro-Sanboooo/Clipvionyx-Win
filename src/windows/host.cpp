@@ -84,15 +84,28 @@ public:
   std::vector<std::wstring> excluded;
   DWORD seq = 0;
   int tries = 0, generation = 0, pending = 0;
-  bool paused = false, failed = false;
+  bool paused = false, failed = false, hasTray = false, closing = false;
+  size_t queuedBytes = 0;
+  void quit() {
+    closing = true;
+    paused = true;
+    KillTimer(p.hwnd, 1);
+    if (!pending)
+      PostQuitMessage(0);
+    else
+      status();
+  }
   Worker worker;
   void status() {
-    p.status = failed    ? L"保存・取得エラー"
-               : paused  ? L"監視停止"
+    p.status = closing  ? L"保存後に終了"
+               : paused ? L"監視停止"
+               : failed ? L"保存・取得エラー"
+
                : pending ? L"保存中"
                          : L"監視中  /  暗号化なし";
     wcscpy_s(icon.szTip, (L"Clipvionyx  " + p.status).c_str());
-    Shell_NotifyIcon(NIM_MODIFY, &icon);
+    if (hasTray)
+      Shell_NotifyIcon(NIM_MODIFY, &icon);
     p.refresh();
   }
   void issue() {
@@ -113,11 +126,31 @@ public:
       return;
     }
     auto event = std::make_shared<Event>(std::move(std::get<Event>(result)));
+    size_t bytes = 0;
+    if (auto s = std::get_if<std::string>(&event->payload))
+      bytes = s->size();
+    if (auto im = std::get_if<Image>(&event->payload))
+      bytes = im->bytes.size();
+    if (auto files = std::get_if<Files>(&event->payload))
+      for (auto &item : files->items)
+        bytes += item.name.size() + item.path.size();
+    if (queuedBytes + bytes > 192u * 1024 * 1024) {
+      issue();
+      return;
+    }
     if (!worker.submit(
-            [this, event](Store &db) {
+            [this, event, bytes](Store &db) {
               bool ok = std::holds_alternative<Committed>(db.append(*event));
-              return [this, ok] {
+              return [this, ok, bytes] {
+                queuedBytes -= bytes;
                 --pending;
+                if (closing && !pending) {
+                  if (!ok || failed)
+                    MessageBox(p.hwnd, L"一部の履歴を保存できませんでした。",
+                               L"Clipvionyx", MB_ICONWARNING);
+                  PostQuitMessage(0);
+                  return;
+                }
                 if (!ok)
                   failed = true;
                 status();
@@ -130,6 +163,7 @@ public:
       return;
     }
     ++pending;
+    queuedBytes += bytes;
     status();
   }
   void reload() {
@@ -222,12 +256,17 @@ public:
     }
   }
   void show() {
-    if (!IsWindowVisible(p.hwnd))
-      target = Destination::current();
+    target = Destination::current();
+    if (target.window == p.hwnd)
+      target = {};
     p.reload();
     p.show();
   }
   void hide() {
+    if (!hasTray) {
+      quit();
+      return;
+    }
     ++generation;
     ShowWindow(p.hwnd, SW_HIDE);
     p.rows.clear();
@@ -238,11 +277,15 @@ public:
       return;
     auto entry = p.rows[p.index];
     int tab = p.tab, token = generation;
+    if (mode == 4 && tab == 0 &&
+        MessageBox(p.hwnd, L"この本文を定型文に登録しますか？", L"Clipvionyx",
+                   MB_YESNO) != IDYES)
+      return;
     if (mode == 3 &&
         MessageBox(p.hwnd, L"選択項目を削除しますか？", L"Clipvionyx",
                    MB_YESNO | MB_DEFBUTTON2) != IDYES)
       return;
-    if (mode >= 2) {
+    if (mode >= 2 && mode <= 4) {
       if ((mode == 2 && tab == 3) || (mode == 4 && tab != 0))
         return;
       if (!worker.submit(
@@ -312,6 +355,22 @@ public:
             }
             DWORD sequence = GetClipboardSequenceNumber();
             hide();
+            if (p.tab != 3) {
+              auto stamp =
+                  std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+              if (!worker.submit(
+                      [this, id = entry.id, stamp](Store &db) {
+                        auto r = db.reused(id, stamp);
+                        return [this, ok = r.index() == 1] {
+                          if (!ok)
+                            issue();
+                        };
+                      },
+                      true))
+                issue();
+            }
             if (!mode && !target.paste(sequence))
               MessageBox(
                   nullptr,
@@ -325,7 +384,58 @@ public:
 static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
                                DWORD_PTR data) {
   auto &app = *reinterpret_cast<Host *>(data);
+  static UINT taskbar = RegisterWindowMessage(L"TaskbarCreated");
+  if (taskbar && m == taskbar) {
+    app.hasTray = Shell_NotifyIcon(NIM_ADD, &app.icon) != FALSE;
+    if (!app.hasTray)
+      app.show();
+    return 0;
+  }
   switch (m) {
+  case WM_KEYDOWN:
+    if (w == 'Q' && GetKeyState(VK_CONTROL) < 0) {
+      app.quit();
+      return 0;
+    }
+    break;
+  case WM_CONTEXTMENU: {
+    POINT pt{short(LOWORD(l)), short(HIWORD(l))};
+    if (l == -1)
+      GetCursorPos(&pt);
+    POINT c = pt;
+    ScreenToClient(h, &c);
+    int hit = app.p.hit(MulDiv(c.x, 96, app.p.dpi), MulDiv(c.y, 96, app.p.dpi));
+    if (hit >= 10)
+      app.p.select(hit - 10);
+    auto menu = CreatePopupMenu();
+    auto token = app.generation;
+    if (!app.p.rows.empty()) {
+      if (app.p.tab != 2)
+        AppendMenu(menu, MF_STRING, 2, L"コピーのみ	Ctrl+C");
+      if (app.p.tab != 3)
+        AppendMenu(menu, MF_STRING, 3,
+                   app.p.rows[app.p.index].pinned ? L"ピン解除	Ctrl+P"
+                                                  : L"ピン留め	Ctrl+P");
+      if (app.p.tab == 0)
+        AppendMenu(menu, MF_STRING, 5, L"定型文に登録	Ctrl+N");
+      AppendMenu(menu, MF_STRING, 6, L"詳細	Space");
+      AppendMenu(menu, MF_STRING, 4, L"削除	Del");
+      AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
+    }
+    AppendMenu(menu, MF_STRING, 7, app.p.dark ? L"ライト表示" : L"ダーク表示");
+    AppendMenu(menu, MF_STRING, 8, L"終了	Ctrl+Q");
+    auto cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y,
+                              0, h, nullptr);
+    DestroyMenu(menu);
+    if (cmd == 7) {
+      app.p.dark = !app.p.dark;
+      app.p.refresh();
+    } else if (cmd == 8)
+      app.quit();
+    else if (cmd > 0 && token == app.generation)
+      app.activate(cmd - 1);
+    return 0;
+  }
   case WM_CLIPBOARDUPDATE: {
     auto seq = GetClipboardSequenceNumber();
     if (!app.paused && seq != app.seq) {
@@ -367,7 +477,7 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
       if (cmd == 2)
         app.p.pause();
       if (cmd == 3)
-        PostQuitMessage(0);
+        app.quit();
     }
     return 0;
   }
@@ -425,7 +535,11 @@ int start() {
   p.reload = [&] { app.reload(); };
   p.viewport = [&] { app.loadOne(); };
   p.pause = [&] {
+    if (app.closing)
+      return;
     app.paused = !app.paused;
+    if (!app.paused)
+      app.failed = false;
     KillTimer(h, 1);
     app.status();
   };
@@ -433,18 +547,26 @@ int start() {
   i.hWnd = h;
   i.uID = 1;
   i.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-  i.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+  i.hIcon = LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(101));
   i.uCallbackMessage = tray;
-  if (!Shell_NotifyIcon(NIM_ADD, &i))
-    return 7;
+  wchar_t desktopName[256]{};
+  DWORD n = 0;
+  bool standardDesktop =
+      GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME,
+                               desktopName, sizeof(desktopName), &n) &&
+      !_wcsicmp(desktopName, L"Default");
+  app.hasTray = standardDesktop && Shell_NotifyIcon(NIM_ADD, &i) != FALSE;
+  app.paused = !app.hasTray;
   if (!AddClipboardFormatListener(h)) {
     Shell_NotifyIcon(NIM_DELETE, &i);
     return 8;
   }
-  if (!RegisterHotKey(h, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V'))
+  if (app.hasTray &&
+      !RegisterHotKey(h, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V'))
     MessageBox(h, L"Ctrl+Alt+V は使用中です。トレイから開いてください。",
                L"Clipvionyx", MB_OK);
   app.status();
+  app.show();
   int result = p.run();
   RemoveClipboardFormatListener(h);
   UnregisterHotKey(h, 1);
@@ -455,7 +577,12 @@ int start() {
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
     return 10;
-  int rc = clipvionyx::start();
+  int rc = 1;
+  try {
+    rc = clipvionyx::start();
+  } catch (...) {
+    rc = 11;
+  }
   if (rc)
     MessageBox(
         nullptr,

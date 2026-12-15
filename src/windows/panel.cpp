@@ -171,7 +171,10 @@ bool Panel::render(HDC dc, int w, int h) {
   if (!search)
     label(L"検索    Ctrl + F", 30, 99, 460, 35, 14, dim);
   if (rows.empty())
-    label(L"表示する項目がありません", 18, 210, 488, 100, 17, dim, true, true);
+    label(lab        ? L"表示する項目がありません"
+          : tab == 3 ? L"テキスト履歴を右クリックして登録"
+                     : L"コピーした履歴がここに表示されます",
+          18, 210, 488, 100, 17, dim, true, true);
   else if (detail) {
     auto &row = rows[index];
     if (row.image) {
@@ -207,12 +210,13 @@ bool Panel::render(HDC dc, int w, int h) {
           322.f * visible / rows.size(), dim, 1);
   }
   block(16, 477, 492, 1, soft, 0);
-  label(detail     ? L"Esc   一覧に戻る"
-        : tab == 2 ? L"Enter   操作の詳細       Esc   閉じる"
-        : lab ? L"Enter   詳細      ↑ ↓   選択      Tab   切替      Esc   終了"
-              : L"Enter   貼付     Ctrl+C   コピー     Space   詳細     Esc   "
-                L"閉じる",
-        20, 480, 482, 28, 13, dim, true);
+  label(
+      detail     ? L"Esc   一覧に戻る"
+      : tab == 2 ? L"Enter   操作の詳細       Esc   閉じる"
+      : lab
+          ? L"Enter   詳細      ↑ ↓   選択      Tab   切替      Esc   終了"
+          : L"Enter 貼付    Ctrl+C コピー    Space 詳細    右クリック メニュー",
+      20, 480, 482, 28, 13, dim, true);
   return SUCCEEDED(rt->EndDraw());
 }
 void Panel::refresh() {
@@ -261,7 +265,7 @@ bool Panel::key(int k) {
   else if (!rows.empty()) {
     if (ctrl && k == 'C')
       activate(1);
-    else if (ctrl && k == 'P')
+    else if ((ctrl && k == 'P') || k == VK_F2)
       activate(2);
     else if (k == VK_DELETE)
       activate(3);
@@ -373,6 +377,7 @@ void Panel::create() {
   c.lpfnWndProc = proc;
   c.hInstance = GetModuleHandle(nullptr);
   c.lpszClassName = L"ClipvionyxPanel";
+  c.hIcon = LoadIcon(c.hInstance, MAKEINTRESOURCE(101));
   c.hCursor = LoadCursor(nullptr, IDC_ARROW);
   RegisterClass(&c);
   CreateWindowEx(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, c.lpszClassName,

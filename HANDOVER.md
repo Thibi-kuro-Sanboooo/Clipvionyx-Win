@@ -36,3 +36,8 @@ Cloud 起点は dev/windows の 7492088d4f18666e3ed1f04acc6929284269beeb。Windo
     69843807b0f593f34bc3edfefc729b10c5260584c9c485bc4a740ca0814228ac  Clipvionyx-PanelLab-v0.1.0-win-x64.zip
 
 両ZIPの整合性を検査。日本語と空白を含む展開先で PanelLab --render 成功。BuildKit は空白を含む半角英数字パスで BUILD.bat によるクリーンビルドと3試験に成功。日本語を含むビルド先では VS 付属 CMake 3.31.6-msvc6 がコンパイラー検出中に異常終了 (0xC0000409)。当面、ビルド先の親フォルダーも半角英数字推奨。再ビルド時の EXE ハッシュは一致せず、バイト単位の再現性は未達。製品の日本語パス移行試験とは別項目。
+
+## v0.1.1 Preview 製品統合
+2026-12-15 dev/windows に Cloud 11e870931592aefac537340dcb3d0a247a3b2213 の src/core と tests/core を取り込み。共通起点 7492088d4f18666e3ed1f04acc6929284269beeb。旧 v0.1.0 の操作確認専用状態を更新。実行版は Clipvionyx.exe と README.txt。BUILDING.md と packaging/README.txt を参照。
+Windows x64 Release で共通機能・追加処理・故障・大量データの試験成功。合成10万件の Store 呼出しから ACK まで p95 2.33 ms、1080p DIB 233.97 ms、10万件検索 114.73 ms。通知から表示完了までの値ではない。製品EXEは隔離デスクトップの合成 DB で起動し、ピンの COMMIT を別接続で確認後に試験子だけ強制終了。日本語パスに移動して再起動・解除・タブ操作・通常終了成功。形式別試験はテスト用メモリを使用。
+次回は実際の通知、ホットキー、トレイ復帰、別アプリとの貼付と除外、長時間常駐負荷、実モニターの DPI/IME、実機での書込監査と障害復帰を優先。電源断は保証しない。長文全体表示・画像原寸スクロール、定型文編集、管理設定、OCR、暗号化等は未完成。Stable と正式配布は未承認。
