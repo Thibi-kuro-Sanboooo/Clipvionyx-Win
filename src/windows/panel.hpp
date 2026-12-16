@@ -1,7 +1,7 @@
 #pragma once
 #include <clipvionyx/core/store.hpp>
 #include <functional>
-#include "layout.hpp"
+#include "workspace.hpp"
 #include <clipvionyx/core/runtime_policy.hpp>
 #include <windows.h>
 namespace clipvionyx {
@@ -30,7 +30,8 @@ struct Panel {
   POINT pressed{};
   bool pan = false;
   float zoom = 0, offsetX = 0, offsetY = 0;
-  HWND fields[3]{};
+  ui::Workspace workspace;
+  HWND fields[4]{};
   struct Button {
     int x, y, w, id;
     std::wstring title;

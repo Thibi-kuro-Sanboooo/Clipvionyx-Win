@@ -1,4 +1,4 @@
-#include "../../src/windows/layout.hpp"
+#include "../../src/windows/workspace.hpp"
 #include <array>
 #include <iostream>
 
@@ -48,9 +48,23 @@ bool validate(Layout g, int step) {
                       !separate(g.field(page,0),b)))
       return false;
   }
+  auto a = g.field(Workspace::result, 2), b = g.field(Workspace::result, 3);
+  if (!inside(a) || !inside(b) || !separate(a,b) || a.y+a.h+35>b.y ||
+      b.y+b.h+8>g.bar() || a.h<85 || b.h<85) return false;
   return true;
 }
 int main() {
+  Workspace work;
+  auto token = work.epoch;
+  if (!work.accepts(token, Workspace::reading, true, false) ||
+      work.accepts(token, Workspace::reading, false, false) ||
+      work.accepts(token, Workspace::reading, true, true) ||
+      work.accepts(token, Workspace::result, true, false)) return 2;
+  work.leave();
+  if (work.accepts(token, Workspace::reading, true, false)) return 3;
+  if (ocrCopy(L"A",L"　",1) || ocrCopy(L"A",L"",2) ||
+      ocrCopy(L"A",L"訳",0) != L"A" || ocrCopy(L"A",L"訳",1) != L"訳" ||
+      ocrCopy(L"A",L"訳",2) != L"A\r\n\r\n訳") return 4;
   int cases = 0;
   for (int dpi : {96,120,144,192})
     for (int w : {800,1024,1280,1366,1920,2560,3840})

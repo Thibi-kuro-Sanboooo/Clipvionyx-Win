@@ -38,6 +38,10 @@ struct Layout {
     return {16 + index * pitch, bar() + tier * 39, pitch - 6, 31};
   }
   constexpr Box field(int page, int i) const {
+    if (page == 11) {
+      const int slot = (bar() - 106) / 2;
+      return {24, 127 + (i == 3 ? slot : 0), width - 49, slot - 38};
+    }
     if (i == 0)
       return {24, 130, width - 246, 24};
     if (i == 1)

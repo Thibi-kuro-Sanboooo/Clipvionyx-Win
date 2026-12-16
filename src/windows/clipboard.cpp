@@ -90,7 +90,8 @@ Capture capture(HWND self, DWORD seq,
   auto flag = RegisterClipboardFormat(L"CanIncludeInClipboardHistory");
   auto skip =
       RegisterClipboardFormat(L"ExcludeClipboardContentFromMonitorProcessing");
-  if (!flag || !skip || owner == self || IsClipboardFormatAvailable(skip) ||
+  if (!flag || !skip || owner == self || (owner && IsChild(self, owner)) ||
+      IsClipboardFormatAvailable(skip) ||
       (IsClipboardFormatAvailable(flag) && Lock(flag).number() != 1))
     return Skip::ignored;
   auto source = source_name(owner);

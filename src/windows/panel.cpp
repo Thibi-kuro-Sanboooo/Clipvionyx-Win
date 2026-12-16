@@ -235,7 +235,27 @@ bool Panel::render(HDC dc, int w, int h) {
   if (page) {
     label(heading, 20, 53, W - 162, 34, 19, fg, true);
     button(W - 130, 54, 112, 90, L"一覧に戻る");
-    if (page == 1 || page == 6) {
+    if (page == ui::Workspace::reading) {
+      block(16, 107, grid.content(), 102, colors.surface);
+      label(L"文字を認識中…", 34, 122, W - 68, 30, 18, active, true);
+      label(L"Windows OCR を使用中です。戻ると結果を破棄します。",
+            34, 157, W - 68, 30, 14, dim);
+    } else if (page == ui::Workspace::result) {
+      for (int i : {2,3}) {
+        auto b = grid.field(page, i);
+        label(i == 2 ? L"原文  /  読み取り専用" : L"訳文を入力・貼付  /  自動翻訳・外部送信なし",
+              20, b.y - 31, W - 40, 23, 13, dim, true);
+        block(16, b.y - 5, grid.content(), b.h + 10, soft);
+        if (GetFocus() == fields[i])
+          block(23, b.y + b.h + 3, W - 46, 2, active, 1);
+      }
+      const wchar_t *names[] = {L"原文をコピー", L"訳文をコピー", L"両方コピー",
+                                L"原文を加工", L"原文を貼付", L"訳文を貼付"};
+      for (int i = 0; i != 6; ++i) {
+        auto b = grid.action(i%3, 3, i/3);
+        button(b.x, b.y, b.w, 110+i, names[i], i == 0);
+      }
+    } else if (page == 1 || page == 6) {
       for (int i = 0; i < int(options.size()); ++i) {
         auto box = grid.option(i);
         const bool danger = options[i].first.find(L"削除") != std::wstring::npos ||
@@ -478,7 +498,7 @@ bool Panel::key(int k) {
     return true;
   }
   if (page) {
-    if (k == VK_TAB && page != 1 && page != 6) {
+    if (k == VK_TAB && page != 1 && page != 6 && page != ui::Workspace::reading) {
       SetFocus(page == 2 ? fields[0] : fields[2]);
       return true;
     }
@@ -607,7 +627,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     auto hit = p->hit(MulDiv(x, 96, p->dpi), MulDiv(y, 96, p->dpi));
     p->press = p->intent(hit);
     p->pressed = {x, y};
-    p->pan = p->detail && p->tab == 1 && y >= MulDiv(145, p->dpi, 96) &&
+    p->pan = !p->page && p->detail && p->tab == 1 && y >= MulDiv(145, p->dpi, 96) &&
              y < MulDiv(p->grid.bar() - 15, p->dpi, 96);
     if (p->pan || hit.area == Area::row)
       SetCapture(h);
@@ -704,6 +724,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (p->key((int)w))
       return 0;
     break;
+  case WM_CTLCOLORSTATIC:
   case WM_CTLCOLOREDIT:
     SetTextColor((HDC)w, p->dark ? RGB(241, 245, 252) : RGB(20, 34, 52));
     SetBkColor((HDC)w, p->dark ? RGB(27, 44, 67) : RGB(228, 235, 243));
@@ -748,14 +769,14 @@ void Panel::create() {
   search =
       CreateWindowEx(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0,
                      0, 1, 1, hwnd, nullptr, c.hInstance, nullptr);
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     fields[i] = CreateWindowEx(
         0, L"EDIT", L"",
         WS_CHILD | WS_TABSTOP |
-            (i == 2 ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+            (i >= 2 ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
                     : ES_AUTOHSCROLL),
         0, 0, 1, 1, hwnd, nullptr, c.hInstance, nullptr);
-    SendMessage(fields[i], EM_SETLIMITTEXT, i == 2 ? 16777216 : 300, 0);
+    SendMessage(fields[i], EM_SETLIMITTEXT, i >= 2 ? 16777216 : 300, 0);
   }
   SendMessage(search, EM_SETLIMITTEXT, 256, 0);
   SendMessage(search, 0x1501, TRUE, (LPARAM)L"検索    Ctrl + F");
@@ -826,8 +847,9 @@ void Panel::layout() {
     return;
   auto px = [this](int n) { return MulDiv(n, dpi, 96); };
   ShowWindow(search, page ? SW_HIDE : SW_SHOWNA);
-  for (int i = 0; i < 3; i++) {
-    bool show = page == 2 || (i == 2 && page >= 3 && page != 6);
+  for (int i = 0; i < 4; i++) {
+    bool show = (page == 2 && i < 3) || (i == 2 && page >= 3 && page <= 9 && page != 6)
+                || (page == ui::Workspace::result && i >= 2);
     const auto box = grid.field(page, i);
     MoveWindow(fields[i], px(box.x), px(box.y), px(box.w), px(box.h), TRUE);
     ShowWindow(fields[i], show ? SW_SHOWNA : SW_HIDE);
@@ -837,15 +859,22 @@ void Panel::layout() {
 void Panel::form(int n, std::wstring title, std::wstring body,
                  std::wstring name, std::wstring group) {
   invalidateTargets();
+  workspace.leave();
   page = n;
+  KillTimer(hwnd, 9);
+  notice.clear();
   heading = title;
   reset();
   buttons.clear();
   SetWindowText(fields[0], name.c_str());
   SetWindowText(fields[1], group.c_str());
+  SendMessage(fields[2], EM_SETREADONLY, n == ui::Workspace::result, 0);
   SetWindowText(fields[2], body.c_str());
+  SetWindowText(fields[3], L"");
+  for (auto f : fields)
+    SendMessage(f, EM_EMPTYUNDOBUFFER, 0, 0);
   layout();
-  SetFocus(n == 2 ? fields[0] : n >= 3 && n != 6 ? fields[2] : hwnd);
+  SetFocus(n == 2 ? fields[0] : n >= 3 && n != 6 && n != ui::Workspace::reading ? fields[2] : hwnd);
 }
 void Panel::action(int id) {
   if (id == 51) {
@@ -906,10 +935,14 @@ int Panel::run() {
         }
         if (msg.wParam == VK_RETURN && GetKeyState(VK_CONTROL) < 0) {
           if (GetKeyState(VK_SHIFT) >= 0 && !(msg.lParam & (1L << 30)))
-            action(91);
+            action(page == ui::Workspace::result ? (msg.hwnd == fields[3] ? 111 : 110) : 91);
           continue;
         }
         if (msg.wParam == VK_TAB) {
+          if (page == ui::Workspace::result) {
+            SetFocus(msg.hwnd == fields[2] ? fields[3] : hwnd);
+            continue;
+          }
           SetFocus(page == 2 ? fields[msg.hwnd == fields[0]   ? 1
                                       : msg.hwnd == fields[1] ? 2
                                                               : 0]

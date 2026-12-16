@@ -64,6 +64,7 @@ bool temporary = false, pinnedOnly = false, english = false, fifo = true,
 int order = 0, keyChoice = 0, editOption = 0, toolPage = 0;
 Limits limits;
 std::shared_ptr<Image> working;
+bool edited = false;
 std::string sourceFilter;
 int period = 0;
 unsigned minChars = 0;
@@ -143,7 +144,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.3.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.4.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -224,37 +225,44 @@ void ocr(std::shared_ptr<Image> image, Id id) {
     p.notify(L"選択した言語の Windows OCR が利用できません");
     return;
   }
-  p.notify(L"文字を認識中…");
-  if (!worker.background(
-          p.hwnd, [this, image, id, en = english, token = generation] {
-            std::wstring result;
-            try {
-              result = recognize(*image, en);
-            } catch (...) {
-            }
-            return [this, result, id, token] {
-              if (result.empty()) {
-                p.notify(L"認識できません。言語と画像をご確認ください");
-                return;
-              }
-              if (id > 0 && !worker.submit(
-                                [this, id, text = utf8(result)](Store &db) {
-                                  auto r = db.annotate(id, text);
-                                  return [this, ok = r.index() == 1] {
-                                    if (!ok)
-                                      issue();
-                                  };
-                                },
-                                true))
-                issue();
-              if (token == generation && IsWindowVisible(p.hwnd) &&
-                  (p.detail || p.page == 6))
-                p.form(4, L"OCR 結果", result);
-              else
-                p.notify(L"文字認識が完了しました");
-            };
-          }))
+  // A pending operation is a page, not a 3-second toast. A hidden/cancelled
+  // result must not mutate an unrelated image's index or replace a new page.
+  const auto ticket = p.workspace.epoch + 1;
+  const bool indexOriginal = !temporary && id > 0 && id == activePicture &&
+                             image == working && !edited;
+  if (!worker.background(p.hwnd, [this, image, id, en = english, ticket, indexOriginal] {
+        std::wstring result;
+        bool failed = false;
+        try {
+          result = recognize(*image, en);
+        } catch (...) {
+          failed = true;
+        }
+        return [this, result = std::move(result), id, ticket, indexOriginal, failed] {
+          if (!p.workspace.accepts(ticket, p.page, IsWindowVisible(p.hwnd) != FALSE, closing))
+            return;
+          if (failed || result.empty()) {
+            p.options = {{L"一覧へ戻る", L"結果は保存されていません"}};
+            toolPage = 11;
+            p.form(6, failed ? L"OCR 失敗：画像形式と言語を確認" : L"認識できる文字がありません");
+            return;
+          }
+          p.form(ui::Workspace::result, L"OCR 完了  /  原文と訳文", result);
+          if (indexOriginal && !temporary && id == p.selected() && id == activePicture &&
+              !worker.submit([this, id, text = utf8(result)](Store &db) {
+                auto r = db.annotate(id, text);
+                return [this, ok = r.index() == 1] {
+                  if (!ok)
+                    issue();
+                };
+              }, true))
+            issue();
+        };
+      })) {
     p.notify(L"別の処理が進行中です");
+    return;
+  }
+  p.form(ui::Workspace::reading, english ? L"文字認識  /  英語" : L"文字認識  /  日本語");
 }
 void combine(bool enqueue) {
   if (temporary || p.tab != 0 || marked.empty()) {
@@ -458,7 +466,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.3.0 Preview",
+          4, L"Clipvionyx  0.4.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -672,6 +680,25 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if (p.page == ui::Workspace::result && id >= 110 && id <= 115) {
+    auto original = p.field(2);
+    if (id == 113) {
+      p.form(4, L"原文のコピーを加工", original);
+      return;
+    }
+    auto text = ui::ocrCopy(original, p.field(3), id <= 112 ? id-110 : id-114);
+    if (!text) {
+      p.notify(L"訳文を入力してください");
+      SetFocus(p.fields[3]);
+      return;
+    }
+    copyText(*text, id >= 114);
+    return;
+  }
+  if (p.page == 6 && toolPage == 11 && id == 200) {
+    returnList();
+    return;
+  }
   if (id >= 200) {
     option(id - 200);
     return;
@@ -869,6 +896,7 @@ void command(int id) {
     }
     if (p.page == 7 && working) {
       working = std::make_shared<Image>(transform(*working, editOption, body));
+      edited = true;
       menu(2);
       p.notify(L"編集を適用しました。保存で新しい履歴に追加");
       return;

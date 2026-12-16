@@ -4,11 +4,11 @@ cd /d "%~dp0" || goto :fail
 set "ROOT=%CD%"
 set "LOG=%CD%\BUILD.log"
 set "MAP="
-set "NAME=Clipvionyx-v0.3.0-Preview"
+set "NAME=Clipvionyx-v0.4.0-Preview"
 set "DEST=%NAME%"
 if exist "%DEST%" set "DEST=%NAME%-%RANDOM%"
 if exist "%DEST%.zip" set "DEST=%NAME%-%RANDOM%"
-echo Clipvionyx v0.3.0 Preview - Windows x64 > "%LOG%"
+echo Clipvionyx v0.4.0 Preview - Windows x64 > "%LOG%"
 echo Checking Visual Studio, SDK, CMake, Ninja and SQLite...
 if not exist "vendor\sqlite.zip" (
  echo Missing vendor\sqlite.zip. Extract the complete BuildKit.>> "%LOG%"

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Clipvionyx VERSION 0.3.0 LANGUAGES C CXX)
+project(Clipvionyx VERSION 0.4.0 LANGUAGES C CXX)
 include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

@@ -1,4 +1,4 @@
-# Clipvionyx v0.3.0 Preview / Windows x64
+# Clipvionyx v0.4.0 Preview / Windows x64
 
 本Previewはソースと固定依存を揃えた BuildKit として検査中。Windows のバイナリを同梱するものではありません。
 

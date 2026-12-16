@@ -2,7 +2,7 @@
 
 **Clipvionyx** — Lightweight. Portable. Powerful.
 
-Windows向けの軽量・完全ポータブルなクリップボード管理／作業支援ツール。v0.3.0 Preview は開発中の Windows x64 BuildKit 候補です。MSVCでのビルドと実画面の受入確認は未実施です。
+Windows向けの軽量・完全ポータブルなクリップボード管理／作業支援ツール。v0.4.0 Preview は開発中の Windows x64 BuildKit 候補です。MSVCでのビルドと実画面の受入確認は未実施です。
 
 ## 目標
 

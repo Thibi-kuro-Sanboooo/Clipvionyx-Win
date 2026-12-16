@@ -183,6 +183,7 @@ public:
     p.reset();
     p.detail = false;
     working.reset();
+    edited = false;
     activePicture = 0;
     p.loading = false;
     if (temporary && tab != 3) {
@@ -337,6 +338,8 @@ public:
     ++generation;
     cancelPaste();
     p.invalidateTargets();
+    if (p.page == ui::Workspace::reading)
+      p.form(0, L"");
     ShowWindow(p.hwnd, SW_HIDE);
     if (!p.page) {
       p.rows.clear();
@@ -693,7 +696,7 @@ int start() {
   auto &p = app.p;
   p.create();
   auto h = p.hwnd;
-  if (!h || !p.search || !SetWindowSubclass(h, events, 1, (DWORD_PTR)&app))
+  if (!h || !p.search || !p.fields[0] || !p.fields[1] || !p.fields[2] || !p.fields[3] || !SetWindowSubclass(h, events, 1, (DWORD_PTR)&app))
     return 6;
   app.worker.start(h, std::move(std::get<1>(opened)));
   p.remember = [&] { app.saved[p.tab] = p.rows[p.index].id; };
