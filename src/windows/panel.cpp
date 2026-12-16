@@ -8,6 +8,8 @@
 #include <wrl/client.h>
 using Microsoft::WRL::ComPtr;
 using namespace D2D1;
+using clipvionyx::policy::Area;
+using clipvionyx::policy::Hit;
 namespace clipvionyx {
 std::wstring wide(std::string_view s) {
   int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(),
@@ -187,15 +189,15 @@ bool Panel::render(HDC dc, int w, int h) {
   block(24, 29, 7, 3, bg, 1);
   label(L"Clipvionyx", 49, 9, 126, 34, 21, fg, true);
   label(status, 182, 10, 205, 32, 13, dim, true);
-  block(393, 12, 70, 30, hover == 5 ? tint : soft);
+  block(393, 12, 70, 30, hover.area == Area::monitor ? tint : soft);
   label(lab ? L"テーマ" : L"監視切替", 393, 12, 70, 30, 13, fg, true, true);
-  label(L"×", 468, 8, 44, 36, 22, hover == 6 ? active : dim, false, true);
+  label(L"×", 468, 8, 44, 36, 22, hover.area == Area::close ? active : dim, false, true);
   buttons.clear();
   auto button = [&](int x, int y, int w, int id, std::wstring title,
                     bool primary = false) {
     int order = int(buttons.size());
     buttons.push_back({x, y, w, id, title});
-    bool hot = hover == 100 + order || focus == order;
+    bool hot = hover == Hit{Area::button, id} || focus == order;
     if (focus == order)
       block(x - 2, y - 2, w + 4, 35, active);
     block(x, y, w, 31, primary ? active : hot ? tint : soft);
@@ -237,7 +239,7 @@ bool Panel::render(HDC dc, int w, int h) {
     const wchar_t *tabs[] = {L"テキスト", L"画像", L"ファイル", L"定型文"};
     for (int i = 0; i < 4; ++i) {
       float x = i == 3 ? 407.f : 16.f + i * 104;
-      if (tab == i || hover == i || i == 3)
+      if (tab == i || hover == Hit{Area::tab, i} || i == 3)
         block(x, 54, 100, 33, tab == i ? tint : soft);
       label(tabs[i], x, 54, 100, 33, 15, tab == i ? active : dim, true, true);
       if (tab == i)
@@ -268,7 +270,7 @@ bool Panel::render(HDC dc, int w, int h) {
         auto &row = rows[i];
         float y = 145.f + step * (i - first);
         bool sel = i == index;
-        if (sel || hover == 10 + i)
+        if (sel || hover == Hit{Area::row, i})
           block(16, y, 492, step - 2, sel ? tint : soft);
         if (sel)
           block(16, y + 6, 3, 22, active, 2);
@@ -370,26 +372,26 @@ void Panel::select(int i) {
     viewport();
   refresh();
 }
-int Panel::hit(int x, int y) {
+Hit Panel::hit(int x, int y) const {
   for (int i = 0; i < int(buttons.size()); ++i) {
     auto &b = buttons[i];
     if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + 31)
-      return 100 + i;
+      return {Area::button, b.id};
   }
   if (page && y >= 54)
-    return -1;
+    return {};
   if (y >= 54 && y < 87)
     for (int i = 0; i < 4; i++) {
       int l = i == 3 ? 407 : 16 + 104 * i;
       if (x >= l && x < l + 100)
-        return i;
+        return {Area::tab, i};
     }
   if (y >= 10 && y < 44 && x >= 393 && x < 512)
-    return x < 465 ? 5 : 6;
+    return {x < 465 ? Area::monitor : Area::close};
   if (!detail && x >= 16 && x < 508 && y >= 145 && y < 145 + lines() * step &&
       first + (y - 145) / step < int(rows.size()))
-    return 10 + first + (y - 145) / step;
-  return -1;
+    return {Area::row, first + (y - 145) / step};
+  return {};
 }
 bool Panel::key(int k) {
   bool ctrl = GetKeyState(VK_CONTROL) < 0;
@@ -470,19 +472,18 @@ bool Panel::key(int k) {
     else if (ctrl && k == 'N')
       action(4);
     else if (k == VK_SPACE) {
-      if (lab || detail) {
+      if (detail && !lab)
+        action(90);
+      else if (lab) {
         detail = !detail;
         refresh();
       } else
         action(5);
     } else if (k == VK_RETURN)
       action(0);
-    else if (!ctrl && k > 0 && k < 128) {
-      auto p = wcschr(keys, wchar_t(k));
-      if (p && p - keys < int(rows.size())) {
-        select(int(p - keys));
-        action(0);
-      }
+    else if (int item = policy::directKey(k, ctrl, detail, int(rows.size())); item >= 0) {
+      select(item);
+      action(0);
     }
   } else
     return false;
@@ -529,17 +530,24 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       SendMessage(h, WM_NCLBUTTONDOWN, HTCAPTION, 0);
       return 0;
     }
-    int idx = p->hit(MulDiv(x, 96, p->dpi), MulDiv(y, 96, p->dpi));
+    auto hit = p->hit(MulDiv(x, 96, p->dpi), MulDiv(y, 96, p->dpi));
+    p->press = p->intent(hit);
     p->pressed = {x, y};
-    p->grabbed = idx >= 10 && idx < 100 ? idx - 10 : -1;
     p->pan = p->detail && p->tab == 1 && y >= MulDiv(145, p->dpi, 96) &&
              y < MulDiv(460, p->dpi, 96);
-    if (p->pan)
+    if (p->pan || hit.area == Area::row)
       SetCapture(h);
     return 0;
   }
+  case WM_CANCELMODE:
+  case WM_CAPTURECHANGED:
+    p->press.reset();
+    p->pan = false;
+    break;
   case WM_MOUSELEAVE:
-    p->hover = -1;
+    if (GetCapture() != h)
+      p->press.reset();
+    p->hover = {};
     p->refresh();
     return 0;
   case WM_MOUSEMOVE:
@@ -554,10 +562,15 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         p->refresh();
         return 0;
       }
-      if (p->grabbed >= 0 && (abs(dx) > 6 || abs(dy) > 6) && p->tab != 2) {
-        p->select(p->grabbed);
-        p->grabbed = -1;
-        p->action(67);
+      if (p->press && p->press->hit.area == Area::row &&
+          (abs(dx) > 6 || abs(dy) > 6) && p->tab != 2) {
+        auto drag = *p->press;
+        p->press.reset();
+        ReleaseCapture();
+        if (drag.matches(p->intent(drag.hit))) {
+          p->select(drag.hit.index);
+          p->action(67);
+        }
         return 0;
       }
     }
@@ -565,33 +578,36 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
       TrackMouseEvent(&t);
     }
-    int i = p->hit(MulDiv(GET_X_LPARAM(l), 96, p->dpi),
+    auto i = p->hit(MulDiv(GET_X_LPARAM(l), 96, p->dpi),
                    MulDiv(GET_Y_LPARAM(l), 96, p->dpi));
     if (p->hover != i) {
       p->hover = i;
       p->refresh();
     }
     if (m == WM_LBUTTONUP) {
-      p->grabbed = -1;
+      auto start = std::exchange(p->press, std::nullopt);
       if (p->pan) {
         p->pan = false;
         ReleaseCapture();
         return 0;
       }
+      if (GetCapture() == h)
+        ReleaseCapture();
+      if (!start || !start->matches(p->intent(i)))
+        return 0;
       SetFocus(h);
       p->focus = -1;
-      if (i >= 100) {
-        int cmd = p->buttons[i - 100].id;
-        p->action(cmd);
-      } else if (i >= 10) {
-        p->select(i - 10);
+      if (i.area == Area::button) {
+        p->action(i.index);
+      } else if (i.area == Area::row) {
+        p->select(i.index);
         p->action(GetKeyState(VK_CONTROL) < 0 ? 56 : p->tab == 2 ? 5 : 1);
-      } else if (i == 5)
+      } else if (i.area == Area::monitor)
         p->pause();
-      else if (i == 6)
+      else if (i.area == Area::close)
         p->hide();
-      else if (i >= 0 && i <= 3) {
-        p->tab = i;
+      else if (i.area == Area::tab) {
+        p->tab = i.index;
         p->reload();
       }
     }
@@ -607,6 +623,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     p->select(p->index + (GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1));
     return 0;
   case WM_KEYDOWN:
+    // Never repeat a destructive command or paste by holding down a key.
+    if ((l & (1L << 30)) && w != VK_UP && w != VK_DOWN &&
+        w != VK_LEFT && w != VK_RIGHT)
+      return 0;
     if (p->key((int)w))
       return 0;
     break;
@@ -723,6 +743,7 @@ void Panel::layout() {
 }
 void Panel::form(int n, std::wstring title, std::wstring body,
                  std::wstring name, std::wstring group) {
+  invalidateTargets();
   page = n;
   heading = title;
   reset();

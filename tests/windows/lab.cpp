@@ -98,8 +98,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
   };
   p.reload();
   if (!wcscmp(arg, L"--render")) {
-    if (wide(utf8(L"日本語📎")) != L"日本語📎" || p.hit(30, 149) != 10 ||
-        p.hit(425, 65) != 3)
+    if (wide(utf8(L"日本語📎")) != L"日本語📎" || p.hit(30, 149) != policy::Hit{policy::Area::row, 0} ||
+        p.hit(425, 65) != policy::Hit{policy::Area::tab, 3})
       return 2;
     for (int d : {96, 120, 144, 192}) {
       p.tab = d == 96 ? 0 : d == 120 ? 1 : d == 144 ? 2 : 3;
@@ -109,7 +109,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
         return 3;
     }
     p.select(35);
-    if (p.first != 27 || p.hit(33, 447) != 45)
+    if (p.first != 27 || p.hit(33, 447) != policy::Hit{policy::Area::row, 35})
       return 4;
     p.select(0);
     p.key(VK_DOWN);
@@ -126,6 +126,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
     p.create();
     if (!p.hwnd || !p.search)
       return 9;
+    SendMessage(p.hwnd, WM_LBUTTONDOWN, MK_LBUTTON,
+                MAKELPARAM(MulDiv(150, p.dpi, 96), MulDiv(68, p.dpi, 96)));
     SendMessage(p.hwnd, WM_LBUTTONUP, 0,
                 MAKELPARAM(MulDiv(150, p.dpi, 96), MulDiv(68, p.dpi, 96)));
     if (p.tab != 1)

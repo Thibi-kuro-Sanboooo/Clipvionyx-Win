@@ -1,6 +1,7 @@
 #pragma once
 #include "clipboard.hpp"
 #include <filesystem>
+#include <mutex>
 namespace clipvionyx {
 namespace fs = std::filesystem;
 using Bytes = std::vector<BYTE>;
@@ -11,6 +12,7 @@ Image dib32(int w, int h);
 Bytes encode(const Image &, bool jpeg);
 struct Library : Pictures {
   fs::path dir;
+  std::mutex snapshot;
   explicit Library(fs::path);
   std::string put(const Image &, Millis) override;
   Bytes get(const std::string &, Encoding) override;

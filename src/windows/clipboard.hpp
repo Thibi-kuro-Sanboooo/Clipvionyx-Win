@@ -6,7 +6,8 @@ enum class Skip { ignored, busy, changed, invalid, oversized };
 using Capture = std::variant<Skip, Event>;
 std::optional<Image> parse_image(std::span<const BYTE>, Encoding);
 Capture capture(HWND, DWORD, const std::vector<std::wstring> &);
-bool publish(HWND, const Payload &);
+bool publish(HWND, const Payload &, DWORD *sequence = nullptr,
+             DWORD expected = 0);
 struct Destination {
   HWND window{}, focus{};
   DWORD process{}, thread{};

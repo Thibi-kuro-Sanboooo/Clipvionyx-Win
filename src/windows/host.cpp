@@ -1,3 +1,4 @@
+#include "worker.hpp"
 #include "tools.hpp"
 #include <sstream>
 #include <algorithm>
@@ -16,96 +17,7 @@
 #include <shellapi.h>
 #include <thread>
 namespace clipvionyx {
-constexpr UINT tray = WM_APP + 1, done = WM_APP + 2;
-using Action = std::function<void()>;
-using Job = std::function<Action(Store &)>;
-class Worker {
-  std::mutex lock;
-  std::condition_variable ready;
-  std::deque<Job> writes, reads;
-  std::deque<Action> results;
-  bool stop = false;
-  std::thread thread;
-  std::future<void> operation;
-
-public:
-  void start(HWND window, std::unique_ptr<Store> db) {
-    thread = std::thread([this, window, store = std::move(db)] {
-      CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-      struct Finish {
-        ~Finish() { CoUninitialize(); }
-      } finish;
-      for (;;) {
-        std::unique_lock guard(lock);
-        ready.wait(guard,
-                   [&] { return stop || !writes.empty() || !reads.empty(); });
-        if (stop && writes.empty())
-          return;
-        auto &queue = writes.empty() ? reads : writes;
-        auto job = std::move(queue.front());
-        queue.pop_front();
-        guard.unlock();
-        Action action;
-        try {
-          action = job(*store);
-        } catch (...) {
-          PostMessage(window, WM_APP + 4, 0, 0);
-        }
-        guard.lock();
-        results.push_back(std::move(action));
-        PostMessage(window, done, 0, 0);
-      }
-    });
-  }
-  bool submit(Job job, bool write = false) {
-    std::lock_guard guard(lock);
-    auto &q = write ? writes : reads;
-    if (q.size() >= 8)
-      return false;
-    q.push_back(std::move(job));
-    ready.notify_one();
-    return true;
-  }
-  bool background(HWND window, std::function<Action()> work) {
-    if (operation.valid() && operation.wait_for(std::chrono::seconds(0)) !=
-                                 std::future_status::ready)
-      return false;
-    operation =
-        std::async(std::launch::async, [this, window, work = std::move(work)] {
-          auto hr = RoInitialize(RO_INIT_MULTITHREADED);
-          auto next = work();
-          if (SUCCEEDED(hr))
-            RoUninitialize();
-          std::lock_guard guard(lock);
-          if (!stop) {
-            results.push_back(std::move(next));
-            PostMessage(window, done, 0, 0);
-          }
-        });
-    return true;
-  }
-  void complete() {
-    std::deque<Action> out;
-    {
-      std::lock_guard guard(lock);
-      out.swap(results);
-    }
-    for (auto &a : out)
-      if (a)
-        a();
-  }
-  ~Worker() {
-    {
-      std::lock_guard guard(lock);
-      stop = true;
-      ready.notify_one();
-    }
-    if (operation.valid())
-      operation.wait();
-    if (thread.joinable())
-      thread.join();
-  }
-};
+constexpr UINT tray = WM_APP + 1;
 static std::wstring description(const Files &f) {
   std::wstring out;
   for (const auto &item : f.items)
@@ -118,14 +30,22 @@ public:
   Destination target;
   NOTIFYICONDATA icon{sizeof(icon)};
   std::vector<std::wstring> excluded;
-  DWORD seq = 0;
+  policy::CaptureSession intake;
+  void resetCapture() {
+    KillTimer(p.hwnd, 1);
+    intake.reset(paused ? policy::Storage::stopped
+                        : temporary ? policy::Storage::ram : policy::Storage::history,
+                 GetClipboardSequenceNumber());
+    tries = 0;
+  }
   int tries = 0, generation = 0, pending = 0;
   bool paused = false, failed = false, hasTray = false, closing = false;
   size_t queuedBytes = 0;
   void quit() {
     closing = true;
     paused = true;
-    KillTimer(p.hwnd, 1);
+    resetCapture();
+    cancelPaste();
     if (!pending)
       PostQuitMessage(0);
     else
@@ -155,18 +75,25 @@ public:
   }
   void receive() {
     KillTimer(p.hwnd, 1);
-    if (paused)
+    const auto ticket = intake.pending();
+    if (!ticket || paused)
       return;
-    auto result = capture(p.hwnd, seq, excluded);
+    auto result = capture(p.hwnd, ticket->sequence, excluded);
+    if (!intake.active(*ticket))
+      return;
     if (auto skip = std::get_if<Skip>(&result)) {
       if (*skip == Skip::busy && tries++ < 5 &&
           SetTimer(p.hwnd, 1, 15 * tries, nullptr))
         return;
+      intake.finish(*ticket, 0);
       if (*skip != Skip::ignored)
         issue();
       return;
     }
     auto event = std::make_shared<Event>(std::move(std::get<Event>(result)));
+    const auto route = intake.finish(*ticket, event->sequence);
+    if (route == policy::Storage::stopped)
+      return;
     size_t bytes = 0;
     if (auto s = std::get_if<std::string>(&event->payload))
       bytes = s->size();
@@ -175,7 +102,7 @@ public:
     if (auto files = std::get_if<Files>(&event->payload))
       for (auto &item : files->items)
         bytes += item.name.size() + item.path.size();
-    if (temporary) {
+    if (route == policy::Storage::ram) {
       if (bytes > 32 * 1024 * 1024) {
         issue();
         return;
@@ -248,6 +175,7 @@ public:
     wchar_t q[257]{};
     GetWindowText(p.search, q, 257);
     int token = ++generation, tab = p.tab;
+    p.invalidateTargets();
     p.rows.clear();
     p.reset();
     p.detail = false;
@@ -273,7 +201,7 @@ public:
       return;
     }
     p.select(0);
-    if (!worker.submit([this, token, tab,
+    if (!worker.list([this, token, tab,
                         query = Query{utf8(q), tab == 3 ? 0 : before[tab], 36,
                                       pinnedOnly && tab != 3, sourceFilter,
                                       period ? now() - period * 86400000LL : 0,
@@ -336,6 +264,7 @@ public:
                   p.tab == 0 && std::find(marked.begin(), marked.end(),
                                           entries[i].id) != marked.end();
             }
+            p.invalidateTargets();
             p.rows = std::move(entries);
             p.select(pos);
             loadOne();
@@ -360,9 +289,10 @@ public:
               image = std::make_shared<Image>(library->thumb(db, id));
             } catch (...) {
             }
-            return [this, token, i, image] {
-              if (generation != token || i < p.first ||
-                  i >= p.first + p.lines())
+            return [this, token, i, image, id] {
+              if (generation != token || p.detail || p.page || i < p.first ||
+                  i >= p.first + p.lines() || i >= int(p.rows.size()) ||
+                  p.rows[i].id != id)
                 return;
               if (!image) {
                 p.rows[i].note = L"画像を確認";
@@ -399,6 +329,8 @@ public:
       return;
     }
     ++generation;
+    cancelPaste();
+    p.invalidateTargets();
     ShowWindow(p.hwnd, SW_HIDE);
     if (!p.page) {
       p.rows.clear();
@@ -436,17 +368,27 @@ public:
       if (tab == 2 || mode == 5) {
         if (tab == 1) {
           working = entry.image;
+          activePicture = entry.id;
+          p.invalidateTargets();
           p.detail = true;
           p.refresh();
         } else
           p.form(4, L"一時履歴", entry.title);
-      } else if (publish(p.hwnd, data)) {
-        p.notify(L"コピーしました");
-        if (!mode) {
-          auto n = GetClipboardSequenceNumber();
-          hide();
-          target.paste(n);
+      } else {
+        DWORD n{};
+        if (!publish(p.hwnd, data, &n)) {
+          issue();
+          return;
         }
+        if (!mode && hasTray && target.window) {
+          const auto dest = target;
+          hide();
+          if (dest.paste(n))
+            return;
+          p.reload();
+          p.show();
+        }
+        p.notify(mode ? L"コピーしました" : L"貼付先を確認できず、コピーのみ完了");
       }
       return;
     }
@@ -493,8 +435,8 @@ public:
             }
           }
           return [this, entry, token, mode, ok, payload] {
-            if (token != generation || p.rows.empty() ||
-                p.rows[p.index].id != entry.id)
+            if (token != generation || p.page || p.detail ||
+                p.selected() != entry.id)
               return;
             if (!ok) {
               issue();
@@ -519,6 +461,7 @@ public:
                 activePicture = entry.id;
                 working = std::make_shared<Image>(std::move(*img));
                 p.rows[p.index].image = working;
+                p.invalidateTargets();
                 p.detail = true;
                 p.reset();
                 p.refresh();
@@ -528,11 +471,11 @@ public:
                     wide(detail::lines(std::get<std::string>(*payload), true)));
               return;
             }
-            if (GetForegroundWindow() != p.hwnd || !publish(p.hwnd, *payload)) {
+            DWORD sequence{};
+            if (GetForegroundWindow() != p.hwnd || !publish(p.hwnd, *payload, &sequence)) {
               issue();
               return;
             }
-            DWORD sequence = GetClipboardSequenceNumber();
             if (mode)
               p.notify(L"コピーしました");
             if (p.tab != 3) {
@@ -598,12 +541,16 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
       GetCursorPos(&pt);
     POINT c = pt;
     ScreenToClient(h, &c);
-    int hit = app.p.hit(MulDiv(c.x, 96, app.p.dpi), MulDiv(c.y, 96, app.p.dpi));
-    if (hit >= 10)
-      app.p.select(hit - 10);
+    if (app.p.page || app.p.detail || app.p.rows.empty())
+      return 0;
+    auto hit = l == -1 ? policy::Hit{policy::Area::row, app.p.index}
+                       : app.p.hit(MulDiv(c.x, 96, app.p.dpi), MulDiv(c.y, 96, app.p.dpi));
+    if (hit.area != policy::Area::row)
+      return 0;
+    app.p.select(hit.index);
+    const auto target = app.p.intent(hit);
     auto menu = CreatePopupMenu();
-    auto token = app.generation;
-    if (!app.p.rows.empty()) {
+    {
       if (app.p.tab != 2)
         AppendMenu(menu, MF_STRING, 2, L"コピーのみ	Ctrl+C");
       if (app.p.tab != 3)
@@ -631,20 +578,24 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
       app.p.refresh();
     } else if (cmd == 8)
       app.quit();
-    else if (cmd > 0 && token == app.generation)
+    else if (cmd > 0 && target.matches(app.p.intent(hit)) &&
+             app.p.selected() == target.record && IsWindowVisible(h))
       app.p.action(cmd - 1);
     return 0;
   }
   case WM_CLIPBOARDUPDATE: {
     auto seq = GetClipboardSequenceNumber();
-    if (!app.paused && seq != app.seq) {
-      app.seq = seq;
+    if (app.intake.observe(seq)) {
       app.tries = 0;
       app.receive();
     }
     return 0;
   }
   case WM_TIMER:
+    if (w == 2) {
+      app.sendReserved();
+      return 0;
+    }
     if (w == 1) {
       app.receive();
       return 0;
@@ -765,7 +716,7 @@ int start() {
     app.paused = !app.paused;
     if (!app.paused)
       app.failed = false;
-    KillTimer(h, 1);
+    app.resetCapture();
     app.status();
   };
   auto &i = app.icon;
@@ -782,6 +733,7 @@ int start() {
       !_wcsicmp(desktopName, L"Default");
   app.hasTray = standardDesktop && Shell_NotifyIcon(NIM_ADD, &i) != FALSE;
   app.paused = !app.hasTray;
+  app.resetCapture();
   if (!AddClipboardFormatListener(h)) {
     Shell_NotifyIcon(NIM_DELETE, &i);
     return 8;

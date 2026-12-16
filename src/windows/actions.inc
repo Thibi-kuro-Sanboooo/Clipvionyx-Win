@@ -3,7 +3,60 @@ std::array<Id, 4> saved{};
 std::array<Id, 4> before{};
 std::array<std::vector<Id>, 4> pages;
 std::vector<Id> marked;
-std::deque<std::wstring> queue;
+policy::PasteQueue queue;
+struct Delivery {
+  policy::PasteQueue::Request request;
+  Destination destination;
+  std::uint64_t revision;
+  DWORD clipboard;
+  ULONGLONG deadline;
+};
+std::optional<Delivery> delivery;
+void cancelPaste() {
+  KillTimer(p.hwnd, 2);
+  delivery.reset();
+}
+void sendReserved() {
+  if (!delivery)
+    return;
+  const auto &item = *delivery;
+  if (closing || !hasTray || !queue.valid(item.request) ||
+      GetForegroundWindow() != p.hwnd || !item.destination.window ||
+      item.revision != p.revision || !item.clipboard ||
+      GetClipboardSequenceNumber() != item.clipboard ||
+      GetTickCount64() >= item.deadline) {
+    cancelPaste();
+    p.notify(L"送信を中止しました。キューは保持しています");
+    return;
+  }
+  for (int key : {VK_CONTROL, VK_SHIFT, VK_RETURN, VK_MENU, VK_LWIN, VK_RWIN, 'V' + 0}) {
+    if (GetAsyncKeyState(key) & 0x8000) {
+      if (!SetTimer(p.hwnd, 2, 24, nullptr)) {
+        cancelPaste();
+        issue();
+      }
+      return;
+    }
+  }
+  auto itemCopy = std::move(*delivery);
+  cancelPaste();
+  DWORD sequence{};
+  if (!publish(p.hwnd, utf8(itemCopy.request.value), &sequence, itemCopy.clipboard)) {
+    issue();
+    return;
+  }
+  hide();
+  const bool sent = itemCopy.destination.paste(sequence);
+  queue.settle(itemCopy.request, sent);
+  if (!sent) {
+    if (!p.page)
+      p.reload();
+    p.show();
+    p.notify(L"送信を確認できません。貼付先を確認してください（キュー保持）");
+  } else if (p.page == 6 && toolPage == 1) {
+    menu(1);
+  }
+}
 std::deque<std::pair<Id, Event>> memory;
 Id nextLocal = -1, editing = 0, activePicture = 0;
 bool temporary = false, pinnedOnly = false, english = false, fifo = true,
@@ -90,7 +143,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.2.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.3.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -150,12 +203,12 @@ void menu(int kind) {
                                      L"絞り込み"}[kind]);
 }
 void copyText(std::wstring text, bool paste) {
-  if (text.empty() || !publish(p.hwnd, utf8(text))) {
+  DWORD seq{};
+  if (text.empty() || !publish(p.hwnd, utf8(text), &seq)) {
     issue();
     return;
   }
-  auto seq = GetClipboardSequenceNumber();
-  if (paste && target.window) {
+  if (paste && target.window && hasTray) {
     auto dest = target;
     hide();
     if (dest.paste(seq))
@@ -212,7 +265,7 @@ void combine(bool enqueue) {
   std::sort(ids.begin(), ids.end());
   if (!fifo)
     std::reverse(ids.begin(), ids.end());
-  if (!worker.submit([this, ids, enqueue](Store &db) {
+  if (!worker.submit([this, ids, enqueue, token = generation](Store &db) {
         std::vector<std::wstring> values;
         size_t size = 0;
         for (auto id : ids) {
@@ -224,13 +277,15 @@ void combine(bool enqueue) {
             break;
           values.push_back(wide(*s));
         }
-        return [this, values = std::move(values), n = ids.size(), enqueue] {
+        return [this, values = std::move(values), n = ids.size(), enqueue, token] {
+          if (temporary || token != generation)
+            return;
           if (n != values.size()) {
             issue();
             return;
           }
           if (enqueue) {
-            queue.assign(values.begin(), values.end());
+            queue.replace(std::move(values));
             menu(1);
             p.notify(L"キューを作成しました");
           } else {
@@ -374,7 +429,15 @@ void option(int i) {
     }
     case 8:
       temporary = !temporary;
+      resetCapture();
+      cancelPaste();
       memory.clear();
+      sourceTemplate.clear();
+      p.muting = true;
+      SetWindowText(p.search, L"");
+      p.muting = false;
+      for (auto control : p.fields)
+        SendMessage(control, EM_EMPTYUNDOBUFFER, 0, 0);
       marked.clear();
       queue.clear();
       p.tab = 0;
@@ -395,7 +458,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.2.0 Preview",
+          4, L"Clipvionyx  0.3.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -518,6 +581,8 @@ void option(int i) {
       if (!worker.background(p.hwnd, [this, i] {
             bool ok = true;
             try {
+              // Pin current originals without blocking writes during file copies.
+              std::unique_lock hold(library->snapshot);
               backupData(library->dir, i == 1);
             } catch (...) {
               ok = false;
@@ -684,9 +749,11 @@ void command(int id) {
       else
         combine(true);
     } else {
-      auto value = queue.front();
-      queue.pop_front();
-      copyText(value, true);
+      if (!delivery) {
+        delivery = Delivery{queue.reserve(), target, p.revision,
+                            GetClipboardSequenceNumber(), GetTickCount64() + 1500};
+        sendReserved();
+      }
     }
     return;
   }
@@ -694,16 +761,23 @@ void command(int id) {
     menu(1);
     return;
   }
+  if (p.detail && p.tab == 1 &&
+      (!working || !policy::validPreview(p.selected(), activePicture))) {
+    returnList();
+    p.notify(L"画像の選択が変わりました。もう一度選択してください");
+    return;
+  }
   if (p.detail && working && (id == 1 || id == 0)) {
-    if (!publish(p.hwnd, *working)) {
+    DWORD seq{};
+    if (!publish(p.hwnd, *working, &seq)) {
       issue();
       return;
     }
     if (!id && target.window && hasTray) {
-      auto seq = GetClipboardSequenceNumber();
       hide();
       if (target.paste(seq))
         return;
+      p.reload();
       p.show();
     }
     p.notify(L"コピーしました");
@@ -820,6 +894,7 @@ void command(int id) {
         auto b = utf8(body);
         atomic_save(root() / "exclude.txt", Bytes(b.begin(), b.end()), true);
         excluded = names;
+        resetCapture();
         menu(0);
       } else {
         Limits l;

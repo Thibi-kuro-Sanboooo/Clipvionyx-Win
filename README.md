@@ -2,7 +2,7 @@
 
 **Clipvionyx** — Lightweight. Portable. Powerful.
 
-Windows向けの軽量・完全ポータブルなクリップボード管理／作業支援ツール。v0.2.0 Preview の実機確認段階です。
+Windows向けの軽量・完全ポータブルなクリップボード管理／作業支援ツール。v0.3.0 Preview の実機確認段階です。
 
 ## 目標
 

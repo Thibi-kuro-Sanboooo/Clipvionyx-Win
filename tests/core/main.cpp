@@ -1,3 +1,5 @@
+#include "../../src/core/assets.hpp"
+#include <clipvionyx/core/runtime_policy.hpp>
 #include "../../src/core/processing.hpp"
 #include "../../src/core/snapshot.hpp"
 #include <algorithm>
@@ -128,6 +130,8 @@ void scale(const std::string &dir) {
 void functional(const std::string &);
 void extras(const std::string &);
 void faults(const std::string &);
+void policySuite(const std::string &);
+void collectionSuite(const std::string &);
 void recovery(const std::string &);
 int main(int argc, char **argv) {
   if (argc != 2)
@@ -142,6 +146,10 @@ int main(int argc, char **argv) {
       scale(path(dir));
     else if (suite == "functional")
       functional(path(dir));
+    else if (suite == "policy")
+      policySuite(path(dir));
+    else if (suite == "collection")
+      collectionSuite(path(dir));
     else if (suite == "extras")
       extras(path(dir));
     else if (suite == "faults")
@@ -407,4 +415,148 @@ void faults(const std::string &dir) {
     fs::permissions(file, prior);
   }
 #endif
+}
+
+// Privacy boundaries, gesture identity, operation scheduling and paste receipt.
+void policySuite(const std::string &dir) {
+  using namespace clipvionyx::policy;
+  CaptureSession session;
+  CHECK(!session.observe(1));
+  session.reset(Storage::ram, 1);
+  CHECK(session.observe(2));
+  auto busy = *session.pending();
+  session.reset(Storage::history, 2);
+  CHECK(!session.pending() && !session.observe(2));
+  auto db = ok(open_store(dir));
+  std::string marker = "synthetic-ram-only-71ec93";
+  auto ingest = [&](Ticket request, unsigned read, const std::string &value) {
+    auto route = session.finish(request, read);
+    if (route == Storage::history)
+      ok(db->append(event(value)));
+    return route;
+  };
+  CHECK(ingest(busy, 2, marker) == Storage::stopped);
+  CHECK(session.observe(3));
+  auto stale = *session.pending();
+  CHECK(session.observe(4));
+  CHECK(ingest(stale, 3, marker) == Storage::stopped);
+  CHECK(ingest(*session.pending(), 5, marker) == Storage::stopped);
+  session.reset(Storage::ram, 6);
+  CHECK(session.observe(7));
+  CHECK(ingest(*session.pending(), 7, marker) == Storage::ram);
+  CHECK(session.observe(8));
+  auto paused = *session.pending();
+  session.reset(Storage::stopped, 8);
+  session.reset(Storage::history, 0);
+  CHECK(!session.observe(8) && !session.observe(0));
+  CHECK(ingest(paused, 8, marker) == Storage::stopped);
+  CHECK(session.observe(9));
+  CHECK(ingest(*session.pending(), 9, "persisted") == Storage::history);
+  CHECK(ok(db->usage()).texts == 1);
+  ok(detail::snapshot(dir, detail::CopyMode::backup));
+  for (const auto &f : fs::recursive_directory_iterator(detail::root(dir))) {
+    if (!f.is_regular_file())
+      continue;
+    std::ifstream input(f.path(), std::ios::binary);
+    CHECK(input.good());
+    std::string bytes{std::istreambuf_iterator<char>(input), {}};
+    CHECK(bytes.find(marker) == std::string::npos);
+  }
+
+  Intent open{{Area::row, 0}, 0, 0, false, 72, 1};
+  CHECK(open.matches(open));
+  for (auto field : {0, 1, 2, 3, 4}) {
+    auto now = open;
+    if (field == 0) now.hit = {Area::button, 50};
+    if (field == 1) now.tab = 1;
+    if (field == 2) now.record = 71;
+    if (field == 3) now.detail = true;
+    if (field == 4) now.revision++;
+    CHECK(!open.matches(now));
+  }
+  CHECK(!validPreview(2, 1) && !validPreview(0, 0) && validPreview(-5, -5));
+  const std::string keys = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  for (int i = 0; i < 36; ++i) {
+    CHECK(directKey(keys[i], false, false, 36) == i);
+    CHECK(directKey(keys[i], false, true, 36) == -1);
+    CHECK(directKey(keys[i], true, false, 36) == -1);
+    CHECK(directKey(keys[i], false, false, i) == -1);
+  }
+  WorkLane<int> jobs;
+  for (int i = 0; i < 8; ++i)
+    CHECK(jobs.submit(i, false));
+  for (int i = 10; i < 200; ++i)
+    jobs.latest(i);
+  CHECK(!jobs.submit(10, false));
+  CHECK(jobs.submit(300, true) && jobs.take() == 300 && jobs.take() == 199);
+  for (int i = 0; i < 8; ++i)
+    CHECK(jobs.take() == i);
+  CHECK(!jobs.ready());
+
+  PasteQueue q;
+  q.replace({L"A", L"B"});
+  auto a = q.reserve();
+  CHECK(!q.settle(a, false) && q.size() == 2 && q.reserve().value == L"A");
+  CHECK(q.settle(a, true) && !q.settle(a, true) && q.reserve().value == L"B");
+  auto b = q.reserve();
+  q.replace({L"C"});
+  CHECK(!q.settle(b, true) && q.reserve().value == L"C");
+  CHECK(q.settle(q.reserve(), true) && q.empty());
+}
+
+// Simulate an external original store (no Windows codecs or real data).
+struct FakePictures final : Pictures {
+  bool held = false, blockFirstPage = false;
+  std::map<std::string, std::vector<std::uint8_t>> originals;
+  std::string put(const Image &im, Millis) override {
+    auto key = std::to_string(im.bytes[40] + 256 * im.bytes[41]);
+    originals[key] = im.bytes;
+    return key;
+  }
+  std::vector<std::uint8_t> get(const std::string &key, Encoding) override {
+    return originals.at(key);
+  }
+  bool drop(const std::string &key) override {
+    if (blockFirstPage && key < "220")
+      throw Failure{Error::busy};
+    if (held)
+      return false;
+    originals.erase(key);
+    return true;
+  }
+};
+void collectionSuite(const std::string &base) {
+  for (int n : {1, 128, 129, 256, 257, 1000}) {
+    auto dir = base + "/" + std::to_string(n);
+    CHECK(fs::create_directory(fs::path(std::u8string(dir.begin(), dir.end()))));
+    FakePictures files;
+    auto db = ok(open_store(dir, &files));
+    for (int i = 0; i < n; ++i)
+      ok(db->append(event(dib(i, 1, 1))));
+    auto shared = ok(db->append(event(dib(0, 1, 1)))).id;
+    ok(db->erase(shared));
+    CHECK(int(files.originals.size()) == n);
+    files.held = true;
+    ok(db->clear_history());
+    CHECK(int(files.originals.size()) == n);
+    files.held = false;
+    db.reset();
+    files.blockFirstPage = n == 1000;
+    db = ok(open_store(dir, &files));
+    if (files.blockFirstPage) {
+      const auto stalled = files.originals.size();
+      CHECK(stalled == 1000);
+      ok(db->append(event("rotate after locked rows")));
+      CHECK(files.originals.size() < stalled);
+      files.blockFirstPage = false;
+    }
+    auto conn = detail::connect(detail::root(dir) / "clipboard.db", SQLITE_OPEN_READONLY);
+    for (const auto &[key, value] : files.originals)
+      CHECK(detail::managed(conn.get(), key));
+    CHECK(!detail::managed(conn.get(), "untracked"));
+    CHECK(ok(db->usage()).images == 0);
+    for (int i = 0; i < n / 128 + 3 && !files.originals.empty(); ++i)
+      ok(db->append(event("cleanup tick")));
+    CHECK(files.originals.empty());
+  }
 }

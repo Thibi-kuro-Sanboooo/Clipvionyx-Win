@@ -6,18 +6,34 @@ inline Bytes read_asset(sqlite3 *db, Pictures &files, Id id, Encoding fmt) {
   s.expect();
   return files.get(s.str(), fmt);
 }
-inline void collect(sqlite3 *db, Pictures &files) noexcept {
+// Both live references and pending deletions own the original. Neither
+// belongs in the orphan recovery area, even if a previous drop was blocked.
+inline bool managed(sqlite3 *db, const std::string &key) {
+  return scalar(db, "SELECT EXISTS(SELECT 1 FROM assets WHERE file=?1) OR "
+                    "EXISTS(SELECT 1 FROM garbage WHERE file=?1)", key) != 0;
+}
+inline void collect(sqlite3 *db, Pictures &files, std::string &cursor) noexcept {
   try {
-    if (!scalar(db, "SELECT EXISTS(SELECT 1 FROM garbage)"))
+    if (!scalar(db, "SELECT EXISTS(SELECT 1 FROM garbage)")) {
+      cursor.clear();
       return;
+    }
+    // Rotate through blocked originals. Do not starve keys after a locked page.
+    if (!cursor.empty() && !scalar(db,
+          "SELECT EXISTS(SELECT 1 FROM garbage WHERE file>?)", cursor))
+      cursor.clear();
     std::vector<std::string> done;
     {
-      Statement q(db, "SELECT file FROM garbage LIMIT 128");
+      Statement q(db, "SELECT file FROM garbage WHERE file>? ORDER BY file LIMIT 128", cursor);
       while (q.next()) {
         auto file = q.str();
-        if (scalar(db, "SELECT EXISTS(SELECT 1 FROM assets WHERE file=?)",
-                   file) ||
-            files.drop(file))
+        cursor = file;
+        bool retired = scalar(db, "SELECT EXISTS(SELECT 1 FROM assets WHERE file=?)", file);
+        if (!retired) {
+          try { retired = files.drop(file); }
+          catch (...) { continue; } // retry only this original later
+        }
+        if (retired)
           done.push_back(file);
       }
     }
@@ -85,6 +101,5 @@ inline void upgrade(sqlite3 *db, const fs::path &path, Pictures &files) {
   require(!scalar(db, "SELECT EXISTS(SELECT 1 FROM history h LEFT JOIN assets "
                       "a ON a.event=h.id WHERE h.kind=1 AND a.event IS NULL)"),
           Error::corrupt);
-  collect(db, files);
 }
 } // namespace clipvionyx::detail

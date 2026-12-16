@@ -88,13 +88,14 @@ void trim(sqlite3 *db, Limits l, int only = -1) {
 class Database final : public Store {
   fs::path path;
   Pictures *pictures;
+  std::string gcCursor;
   Connection conn;
   sqlite3 *db;
   template <class F> Ack write(F f) {
     auto result =
         guard([&] { return transact(db, [&] { return Committed{f()}; }); });
     if (result.index() && pictures)
-      collect(db, *pictures);
+      collect(db, *pictures, gcCursor);
     return result;
   }
   void changed(Id id) {
@@ -116,6 +117,8 @@ public:
         trim(db, l);
         return 0;
       });
+    if (pictures)
+      collect(db, *pictures, gcCursor);
   }
   Result<std::string> picture(Id id) override {
     return guard([&] {

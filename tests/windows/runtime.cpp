@@ -166,6 +166,8 @@ int wmain(int argc, wchar_t **argv) {
         DeleteObject(bmp);
         DeleteDC(dc);
         auto dpi = MulDiv(r.right, 96, 524);
+        SendMessage(h, WM_LBUTTONDOWN, MK_LBUTTON,
+                    MAKELPARAM(MulDiv(x, dpi, 96), MulDiv(y, dpi, 96)));
         SendMessage(h, WM_LBUTTONUP, 0,
                     MAKELPARAM(MulDiv(x, dpi, 96), MulDiv(y, dpi, 96)));
         Sleep(300);

@@ -179,7 +179,9 @@ Capture capture(HWND self, DWORD seq,
     return Skip::changed;
   return ev;
 }
-bool publish(HWND hwnd, const Payload &payload) {
+bool publish(HWND hwnd, const Payload &payload, DWORD *sequence, DWORD expected) {
+  if (sequence)
+    *sequence = 0;
   std::wstring s;
   const void *src;
   size_t n;
@@ -221,7 +223,8 @@ bool publish(HWND hwnd, const Payload &payload) {
   GlobalUnlock(mem);
   if (OpenClipboard(hwnd)) {
     Close close;
-    if (EmptyClipboard() && SetClipboardData(format, mem)) {
+    if ((!expected || expected == GetClipboardSequenceNumber()) &&
+        EmptyClipboard() && SetClipboardData(format, mem)) {
       if (!fallback.empty()) {
         auto second = GlobalAlloc(GMEM_MOVEABLE, fallback.size());
         auto target = second ? GlobalLock(second) : nullptr;
@@ -233,6 +236,9 @@ bool publish(HWND hwnd, const Payload &payload) {
         } else if (second)
           GlobalFree(second);
       }
+      // Bind the paste to what we published, before releasing ownership.
+      if (sequence)
+        *sequence = GetClipboardSequenceNumber();
       return true;
     }
   }

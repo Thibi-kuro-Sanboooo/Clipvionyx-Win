@@ -149,6 +149,9 @@ Bytes Library::get(const std::string &key, Encoding fmt) {
   return data;
 }
 bool Library::drop(const std::string &key) {
+  std::unique_lock hold(snapshot, std::try_to_lock);
+  if (!hold)
+    return false; // Durable deletion ledger retries after backup.
   auto path = original(key);
   safe(dir / "thumbnails");
   if (fs::exists(path)) {
@@ -196,10 +199,7 @@ void Library::recover() {
       } catch (...) {
         continue;
       }
-      if (key == finalKey &&
-          detail::scalar(conn.get(),
-                         "SELECT EXISTS(SELECT 1 FROM assets WHERE file=?)",
-                         key))
+      if (key == finalKey && detail::managed(conn.get(), key))
         continue;
       safe(f.path());
       folder(dir / "recovery");

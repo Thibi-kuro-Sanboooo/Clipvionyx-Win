@@ -1,6 +1,7 @@
 #pragma once
 #include <clipvionyx/core/store.hpp>
 #include <functional>
+#include <clipvionyx/core/runtime_policy.hpp>
 #include <windows.h>
 namespace clipvionyx {
 std::wstring wide(std::string_view);
@@ -15,13 +16,15 @@ struct Entry {
 };
 struct Panel {
   HWND hwnd{}, search{};
-  int tab = 0, index = 0, first = 0, hover = -1, dpi = 96;
+  int tab = 0, index = 0, first = 0, dpi = 96;
+  policy::Hit hover;
+  std::optional<policy::Intent> press;
+  std::uint64_t revision{};
   bool dark = false, detail = false, lab = false;
   std::wstring status, notice, heading;
   bool notices = true, autoHide = true, muting = false;
   int page = 0, focus = -1, fontSize = 15, step = 36;
   POINT pressed{};
-  int grabbed = -1;
   bool pan = false;
   float zoom = 0, offsetX = 0, offsetY = 0;
   HWND fields[3]{};
@@ -51,7 +54,23 @@ struct Panel {
       activate; // 0 paste, 1 copy, 2 pin, 3 delete, 4 save snippet
   void refresh();
   void select(int);
-  int hit(int x, int y);
+  policy::Hit hit(int x, int y) const;
+  Id selected() const {
+    return index >= 0 && index < int(rows.size()) ? rows[index].id : Id{};
+  }
+  policy::Intent intent(policy::Hit h) const {
+    Id id = selected();
+    if (h.area == policy::Area::row)
+      id = h.index >= 0 && h.index < int(rows.size()) ? rows[h.index].id : Id{};
+    return {h, tab, page, detail, id, revision};
+  }
+  void invalidateTargets() {
+    ++revision;
+    press.reset();
+    hover = {};
+    focus = -1;
+    buttons.clear();
+  }
   bool key(int);
   bool render(HDC, int, int);
   void create();
