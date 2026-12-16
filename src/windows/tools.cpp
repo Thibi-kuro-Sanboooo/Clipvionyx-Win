@@ -1,4 +1,5 @@
 #include "tools.hpp"
+#include <cmath>
 #include "../core/assets.hpp"
 #include "../core/processing.hpp"
 #include <shlobj.h>
@@ -166,7 +167,11 @@ Image transform(const Image &src, int op, const std::wstring &arg) {
     require(bool(in >> x >> y));
   } else
     require(bool(in >> x >> y >> a >> b));
-  require(x >= 0 && y >= 0 && x < w && y < h && a > 0 && b > 0);
+  require(x >= 0 && y >= 0 && x < w && y < h);
+  if (op == 4)
+    require((a || b) && a >= -x && b >= -y && a < w-x && b < h-y);
+  else
+    require(a > 0 && b > 0);
   if (op == 1 || op == 0) {
     auto out = dib32(a, b);
     int rw = op ? w : a, rh = op ? h : b;
@@ -179,7 +184,7 @@ Image transform(const Image &src, int op, const std::wstring &arg) {
                4);
     return out;
   }
-  if (op != 5)
+  if (op != 5 && op != 4)
     require(a <= w - x && b <= h - y);
   auto data = im.bytes.data() + 40;
   if (op == 2) {
@@ -208,12 +213,17 @@ Image transform(const Image &src, int op, const std::wstring &arg) {
   if (op == 4) {
     MoveToEx(dc, x, y, nullptr);
     LineTo(dc, x + a, y + b);
-    LineTo(dc, x + a - 18, y + b);
-    MoveToEx(dc, x + a, y + b, nullptr);
-    LineTo(dc, x + a, y + b - 18);
+    const double length = std::hypot(double(a), double(b));
+    const double scale = std::min(.45, 18./length);
+    for (const int side : {-1, 1}) {
+      MoveToEx(dc, x+a, y+b, nullptr);
+      LineTo(dc, x+a-int(std::lround((a+side*b*.55)*scale)),
+             y+b-int(std::lround((b-side*a*.55)*scale)));
+    }
   }
   if (op == 5) {
     std::wstring s;
+    if (in.peek() == L' ') in.get();
     std::getline(in, s);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(231, 53, 68));

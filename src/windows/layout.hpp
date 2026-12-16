@@ -37,7 +37,10 @@ struct Layout {
     const int pitch = (width - 26) / count;
     return {16 + index * pitch, bar() + tier * 39, pitch - 6, 31};
   }
+  constexpr Box canvas() const { return {22, 144, width - 44, bar() - 158}; }
   constexpr Box field(int page, int i) const {
+    if (page == 13 || page == 14)
+      return {24 + i * ((width-32)/2), 147, (width-32)/2-24, 24};
     if (page == 11) {
       const int slot = (bar() - 106) / 2;
       return {24, 127 + (i == 3 ? slot : 0), width - 49, slot - 38};

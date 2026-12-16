@@ -35,6 +35,7 @@ struct Event {
   std::string source;
   Origin origin;
   Payload payload;
+  Id retain_source = 0; // edit-only: abort if trimming would eject the source
 };
 enum class Error {
   invalid,

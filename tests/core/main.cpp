@@ -227,6 +227,11 @@ void functional(const std::string &dir) {
   CHECK(failed(db->read(a), Error::missing));
   ok(db->configure({0, 0, 0, 5, 0}));
   ok(db->pin(image, false));
+  auto derived = event(picture());
+  derived.retain_source = image;
+  CHECK(failed(db->append(derived), Error::full));
+  CHECK(std::get<Image>(ok(db->read(image)).payload).bytes == picture().bytes);
+  CHECK(ok(db->usage()).images == 1);
   Id next = ok(db->append(event(picture()))).id;
   CHECK(next > image && failed(db->read(image), Error::missing));
   CHECK(std::get<Image>(ok(db->read(next)).payload).bytes == picture().bytes);
@@ -531,6 +536,29 @@ struct FakePictures final : Pictures {
   }
 };
 void collectionSuite(const std::string &base) {
+  {
+    FakePictures files;
+    auto dir = base + "/derive";
+    CHECK(fs::create_directory(fs::path(std::u8string(dir.begin(),dir.end()))));
+    auto db = ok(open_store(dir, &files));
+    const auto original = dib(0, 1, 1), changed = dib(1, 1, 1);
+    const auto image = ok(db->append(event(original))).id;
+    auto edit = event(changed);
+    edit.retain_source = image;
+    ok(db->configure({0, 1, 0, 0, 0}));
+    CHECK(failed(db->append(edit), Error::full));
+    CHECK(files.originals.size() == 1 && ok(db->usage()).images == 1);
+    CHECK(std::get<Image>(ok(db->read(image)).payload).bytes == original.bytes);
+    ok(db->configure({}));
+    const auto copy = ok(db->append(edit)).id;
+    CHECK(copy != image && files.originals.size() == 2);
+    CHECK(std::get<Image>(ok(db->read(copy)).payload).bytes == changed.bytes);
+    CHECK(std::get<Image>(ok(db->read(image)).payload).bytes == original.bytes);
+    db.reset();
+    db = ok(open_store(dir, &files));
+    CHECK(std::get<Image>(ok(db->read(image)).payload).bytes == original.bytes);
+    CHECK(std::get<Image>(ok(db->read(copy)).payload).bytes == changed.bytes);
+  }
   for (int n : {1, 128, 129, 256, 257, 1000}) {
     auto dir = base + "/" + std::to_string(n);
     CHECK(fs::create_directory(fs::path(std::u8string(dir.begin(), dir.end()))));

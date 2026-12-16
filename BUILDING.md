@@ -1,6 +1,6 @@
 # Clipvionyx v0.4.0 Preview / Windows x64
 
-本Previewはソースと固定依存を揃えた BuildKit として検査中。Windows のバイナリを同梱するものではありません。
+本Previewはソースと固定依存を揃えた BuildKit 候補。Windows のバイナリを同梱するものではありません。
 
 ## 利用（Windowsでのビルド後）
 Runtime ZIP の親フォルダーごと展開し Clipvionyx.exe を起動。説明は packaging/README.txt（Runtime の README.txt）を参照。Runtime は未署名。履歴は平文。製品EXEだけで動作し、開発ツールやSQLiteの追加インストールは不要。

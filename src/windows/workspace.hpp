@@ -1,6 +1,10 @@
 #pragma once
 #include "layout.hpp"
 #include <cstdint>
+#include <cmath>
+#include <deque>
+#include <memory>
+#include <utility>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,4 +29,62 @@ inline std::optional<std::wstring> ocrCopy(std::wstring_view original,
     return std::wstring(original) + L"\r\n\r\n" + std::wstring(draft);
   return std::wstring(choice ? draft : original);
 }
+// Fit a thumbnail in the canvas, but project gestures onto original pixels.
+// The far edge is inclusive at pointer up, even for right-to-left drags.
+struct Pt { int x{}, y{}; };
+struct Projection {
+  double left, top, w, h;
+  int pixelsX, pixelsY;
+  bool contains(Pt p) const {
+    return p.x >= left && p.y >= top && p.x < left+w && p.y < top+h;
+  }
+  Pt pixel(Pt p) const {
+    return {int(std::clamp((p.x-left)*pixelsX/w, 0., double(pixelsX-1))),
+            int(std::clamp((p.y-top)*pixelsY/h, 0., double(pixelsY-1)))};
+  }
+  static Projection fit(Box b, int x, int y) {
+    const double k = std::min(double(b.w)/x, double(b.h)/y);
+    return {b.x+(b.w-x*k)*.5, b.y+(b.h-y*k)*.5, x*k, y*k, x, y};
+  }
+};
+struct Drag {
+  Pt start, end;
+  Box area() const {
+    return {std::min(start.x,end.x), std::min(start.y,end.y),
+            1+std::abs(start.x-end.x), 1+std::abs(start.y-end.y)};
+  }
+};
+inline std::optional<int> number(std::wstring_view s, int maxValue) {
+  if (s.empty()) return {};
+  int n = 0;
+  for (auto c : s) {
+    if (c < L'0' || c > L'9' || n > maxValue/10) return {};
+    n = 10*n + int(c-L'0');
+    if (n > maxValue) return {};
+  }
+  return n>0 ? std::optional<int>(n) : std::nullopt;
+}
+template<class T> struct Undo {
+  // Store immutable snapshots by reference. Keep the source separate
+  // and restrict previous working frames to 128 MiB in total.
+  std::shared_ptr<T> original;
+  std::deque<std::shared_ptr<T>> frames;
+  void keep(const std::shared_ptr<T> &previous) {
+    if (!original) { original = previous; return; }
+    frames.push_back(previous);
+    size_t total = 0;
+    for (auto &f : frames) total += f->bytes.size();
+    while (!frames.empty() && (total > 128u * 1024 * 1024 || frames.size() > 16)) {
+      total -= frames.front()->bytes.size();
+      frames.pop_front();
+    }
+  }
+  std::shared_ptr<T> pop() {
+    if (frames.empty()) return std::exchange(original, {});
+    auto result = std::move(frames.back());
+    frames.pop_back();
+    return result;
+  }
+  void clear() { frames.clear(); original.reset(); }
+};
 } // namespace clipvionyx::ui

@@ -65,12 +65,179 @@ int order = 0, keyChoice = 0, editOption = 0, toolPage = 0;
 Limits limits;
 std::shared_ptr<Image> working;
 bool edited = false;
+ui::Undo<Image> undo;
+ui::Pt textOrigin;
+int quality = 78;
+void clearEdit() {
+  working.reset();
+  undo.clear();
+  p.canvasPreview.reset();
+  p.drag.reset();
+  p.selection.reset();
+  activePicture = 0;
+  edited = false;
+}
+bool validImage() const {
+  return p.tab == 1 && p.detail && working &&
+         policy::validPreview(p.selected(), activePicture);
+}
+void openCanvas(std::shared_ptr<Image> next = {}, int op = -1, std::wstring argument = {}) {
+  if (!validImage()) return;
+  // Decode/transform on demand; moving the pointer redraws only the small DIB.
+  // A single background slot is shared with OCR and backups, not Store writes.
+  const auto original = working;
+  const auto ticket = p.workspace.epoch;
+  const auto sourceId = activePicture;
+  const auto tool = p.brush;
+  const auto token = generation;
+  if (!worker.background(p.hwnd, [this, original, next, op, argument = std::move(argument),
+                                    ticket, sourceId, tool, token] {
+        std::shared_ptr<Image> changed, preview;
+        try {
+          changed = next ? next : op < 0 ? original :
+                     std::make_shared<Image>(transform(*original, op, argument));
+          preview = std::make_shared<Image>(raster(*changed, 960));
+        } catch (...) {
+        }
+        return [this, changed, preview, original, next, op, ticket, sourceId, tool, token] {
+          if (closing || !IsWindowVisible(p.hwnd) || token != generation ||
+              ticket != p.workspace.epoch || p.brush != tool ||
+              sourceId != activePicture || original != working || !validImage())
+            return;
+          if (!preview) {
+            p.notify(L"加工できません。入力・画像サイズ・メモリを確認してください");
+            return;
+          }
+          if (next)
+            undo.pop();
+          else if (op >= 0)
+            undo.keep(working);
+          working = changed;
+          edited = bool(undo.original);
+          p.rows[p.index].image = working;
+          p.pixelsX = int(working->width);
+          p.pixelsY = int(working->height);
+          p.canvasPreview = preview;
+          p.selection.reset();
+          p.form(ui::Workspace::canvas, L"画像編集   /   " + std::to_wstring(p.pixelsX) +
+                 L" × " + std::to_wstring(p.pixelsY) + (edited ? L"   未保存" : L"   原画像"));
+        };
+      })) {
+    p.notify(L"他の処理の完了後にもう一度操作してください");
+    return;
+  }
+  p.notify(L"プレビューを準備中…");
+}
+void canvasAction(int id) {
+  if (!validImage()) return;
+  if (id >= 120 && id <= 125 && id != 121) {
+    p.workspace.leave();
+    p.brush = id-120;
+    p.drag.reset();
+    p.selection.reset();
+    p.invalidateTargets();
+    p.refresh();
+    return;
+  }
+  if (id == 130) {
+    if (!undo.original) p.notify(L"原画像です");
+    else openCanvas(undo.frames.empty() ? undo.original : undo.frames.back());
+    return;
+  }
+  if (id == 131) {
+    p.form(ui::Workspace::resize, L"サイズ変更", L"", std::to_wstring(working->width),
+           std::to_wstring(working->height));
+    return;
+  }
+  if (id == 132) {
+    if (publish(p.hwnd,*working)) p.notify(L"編集画像をコピーしました");
+    else issue();
+    return;
+  }
+  if (id == 133 || id == 135) {
+    menu(2);
+    if (id == 133) {
+      toolPage = 12;
+      p.options = {p.options[6],p.options[7],p.options[8],p.options[9]};
+      p.heading = L"別保存  /  原画像は変更しません";
+      p.invalidateTargets();
+      p.refresh();
+    }
+    return;
+  }
+  if (id == 134) {
+    p.form(0,L"");
+    p.detail = true;
+    return;
+  }
+  if (id == 136 || id == 137) {
+    if (temporary) { p.notify(L"一時履歴では保存できません"); return; }
+    if (id == 137) {
+      p.form(ui::Workspace::jpeg,L"JPEG 出力",L"",std::to_wstring(quality));
+      return;
+    }
+    exportImage(6);
+    return;
+  }
+  if (id != 138 || !p.selection) return;
+  const auto d = *p.selection;
+  const auto a = d.area();
+  std::wostringstream args;
+  if (p.brush == 5) {
+    textOrigin = d.start;
+    editOption = 6;
+    p.form(7,L"挿入する文字  /  1 行");
+    return;
+  }
+  if ((p.brush == 4 && a.w == 1 && a.h == 1) ||
+      (p.brush != 4 && (a.w < 2 || a.h < 2))) {
+    p.notify(L"画像上でドラッグしてください");
+    return;
+  }
+  if (p.brush == 4)
+    args << d.start.x << L" " << d.start.y << L" " << d.end.x-d.start.x << L" " << d.end.y-d.start.y;
+  else
+    args << a.x << L" " << a.y << L" " << a.w << L" " << a.h;
+  openCanvas({},p.brush,args.str());
+}
+void exportImage(int i) {
+  if (temporary || !validImage() || i < 6 || i > 8) return;
+  auto path = root() / (i == 8 ? L"ImageSnippets" : L"Exports");
+  fs::create_directory(path);
+  detail::require(!(GetFileAttributes(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
+  auto file = path / (std::to_wstring(now()) + (i == 7 ? L".jpg" : L".png"));
+  const auto ticket = p.workspace.epoch;
+  if (!worker.background(p.hwnd, [this, path, file, i, im=working, ticket, q=quality] {
+        bool ok = false;
+        try {
+          auto data = encode(*im, i == 7, q);
+          detail::require(!(GetFileAttributes(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
+          atomic_save(file, data);
+          ok = true;
+        } catch (...) {}
+        return [this, path, i, ok, ticket] {
+          if (!ok) { issue(); return; }
+          if (closing || !IsWindowVisible(p.hwnd) || ticket != p.workspace.epoch) return;
+          if (i == 8) {
+            try { images(); } catch (...) { issue(); return; }
+            p.notify(L"画像を登録しました");
+          } else {
+            p.notify(L"別ファイルとして保存しました");
+            showFolder(path);
+          }
+        };
+      }))
+    p.notify(L"別の処理が進行中です");
+  else
+    p.notify(L"別ファイルに保存中…");
+}
 std::string sourceFilter;
 int period = 0;
 unsigned minChars = 0;
 std::wstring sourceTemplate;
 std::vector<fs::path> shelf;
-void images() {
+size_t shelfStart{};
+void images(size_t offset = 0) {
   auto dir = root() / L"ImageSnippets";
   fs::create_directory(dir);
   detail::require(
@@ -83,16 +250,23 @@ void images() {
   toolPage = 7;
   p.options = {{L"フォルダーを開く", L"PNG の追加・名前変更・削除"},
                {L"一覧に戻る", L"画像詳細の編集から登録"}};
-  for (int i = 0; i < std::min(12, int(shelf.size())); i++)
+  shelfStart = std::min(offset,shelf.empty() ? size_t{} : (shelf.size()-1)/10*10);
+  const auto end = std::min(shelfStart+10,shelf.size());
+  for (size_t i = shelfStart; i < end; ++i)
     p.options.emplace_back(shelf[i].stem().wstring(), L"画像をコピー");
-  p.form(6, L"画像定型文  /  最新 12 件");
+  if (shelfStart || end < shelf.size()) {
+    p.options.emplace_back(L"前へ", shelfStart ? L"前の 10 件" : L"先頭です");
+    p.options.emplace_back(L"次へ", end < shelf.size() ? L"次の 10 件" : L"最後です");
+  }
+  p.form(6, L"画像定型文  /  " + std::to_wstring(shelf.empty()?0:shelfStart+1) +
+            L"–" + std::to_wstring(end) + L"  /  " + std::to_wstring(shelf.size()) + L" 件");
 }
 fs::path root() { return library->dir.parent_path(); }
 void savePrefs() {
   std::ostringstream out;
   out << p.dark << " " << p.fontSize << " " << p.step << " " << p.notices << " "
       << p.autoHide << " " << english << " " << order << " " << keyChoice << " "
-      << fifo;
+      << fifo << " " << p.copyKeys;
   auto value = out.str();
   atomic_save(root() / "preferences.txt", Bytes(value.begin(), value.end()),
               true);
@@ -108,6 +282,9 @@ void prefs() {
   detail::require(bool(in) && p.fontSize >= 13 && p.fontSize <= 18 &&
                   p.step >= 32 && p.step <= 44 && order >= 0 && order < 3 &&
                   keyChoice >= 0 && keyChoice < 3);
+  in >> std::ws;
+  if (!in.eof())
+    detail::require(bool(in >> p.copyKeys));
 }
 bool hotkey(int n) {
   return RegisterHotKey(p.hwnd, 1,
@@ -116,8 +293,7 @@ bool hotkey(int n) {
                         n == 2 ? 'B' : 'V') != FALSE;
 }
 void returnList() {
-  working.reset();
-  activePicture = 0;
+  clearEdit();
   p.detail = false;
   p.form(0, L"");
   reload();
@@ -166,13 +342,14 @@ void menu(int kind) {
                  {L"リサイズ", L"幅 高さ"},
                  {L"モザイク", L"左 上 幅 高さ"},
                  {L"枠線", L"左 上 幅 高さ"},
-                 {L"矢印", L"始点X 始点Y 幅 高さ"},
+                 {L"矢印", L"始点X 始点Y 差X 差Y"},
                  {L"文字", L"左 上 テキスト"},
                  {L"PNG 出力", L"可逆圧縮"},
-                 {L"JPEG 出力", L"品質 78%・透過なし"},
+                 {L"JPEG 出力", L"品質指定・透過なし"},
                  {L"画像を定型登録", L"履歴とは独立した複製"},
                  {L"編集した画像を保存", L"別の画像履歴として追加"},
-                 {L"画像プレビュー", L"編集結果を確認"}};
+                 {L"画像プレビュー", L"編集結果を確認"},
+                 {L"編集画面へ戻る", L"ドラッグ操作・元に戻す"}};
   } else if (kind == 3) {
     p.options = {{L"バックアップ作成", L"DB・設定・原画像を複製"},
                  {L"最新バックアップの復元", L"別のフォルダーへ展開"},
@@ -202,6 +379,7 @@ void menu(int kind) {
          std::array<std::wstring, 6>{L"設定", L"ツールと履歴管理", L"画像編集",
                                      L"データ管理", L"自動起動  /  明示設定",
                                      L"絞り込み"}[kind]);
+  p.editorMenu = kind == 2;
 }
 void copyText(std::wstring text, bool paste) {
   DWORD seq{};
@@ -380,7 +558,15 @@ void option(int i) {
       returnList();
       return;
     }
-    auto data = load_file(shelf.at(i - 2));
+    const auto end = std::min(shelfStart+10,shelf.size());
+    const auto index = shelfStart + size_t(i - 2);
+    if (index >= end) {
+      if (index == end && shelfStart) images(shelfStart-10);
+      else if (index == end+1 && end < shelf.size()) images(end);
+      return;
+    }
+    detail::require(!(GetFileAttributes(shelf.at(index).c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
+    auto data = load_file(shelf.at(index));
     auto pic = parse_image(data, Encoding::png);
     detail::require(bool(pic));
     if (!publish(p.hwnd, raster(*pic)))
@@ -471,7 +657,7 @@ void option(int i) {
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
           L"で外部リンクを作成します。\r\nCtrl+Alt+V 呼出し（初期値）   F6 "
-          L"操作選択\r\nCtrl+C コピー   Enter 貼付   F2 ピン\r\nCtrl+N "
+          L"操作選択\r\nCtrl+C コピー   Enter は設定で切替   F2 ピン\r\nCtrl+N "
           L"定型登録   Ctrl+E 編集\r\nCtrl+Shift+Enter 順送り   Ctrl+, 設定");
       return;
     }
@@ -525,45 +711,46 @@ void option(int i) {
       quit();
     return;
   }
-  if (toolPage == 2 && working) {
+  if ((toolPage == 2 || toolPage == 12) && validImage()) {
+    if (toolPage == 12) i += 6;
     if (temporary && i >= 6 && i < 10) {
       p.notify(L"一時履歴からディスクには書き出せません");
       return;
     }
+    if (i == 11) { openCanvas(); return; }
+    if (i == 1 || i == 7) { canvasAction(i == 1 ? 131 : 137); return; }
     if (i <= 5) {
       auto w = std::to_wstring(working->width),
            h = std::to_wstring(working->height);
       editOption = i;
       p.form(7, p.options[i].second + L"   (" + w + L" × " + h + L")",
-             i == 5 ? L"0 0 Text" : (i == 1 ? L"" : L"0 0 ") + w + L" " + h);
+             i == 5 ? L"0 0 Text" :
+             i == 4 ? L"0 0 " + std::to_wstring(working->width-1) + L" " +
+                                std::to_wstring(working->height-1) :
+                      L"0 0 " + w + L" " + h);
       return;
     }
-    if (i == 6 || i == 7 || i == 8) {
-      auto path = root() / (i == 8 ? L"ImageSnippets" : L"Exports");
-      fs::create_directory(path);
-      detail::require(
-          !(GetFileAttributes(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
-      auto file =
-          path / (std::to_wstring(now()) + (i == 7 ? L".jpg" : L".png"));
-      atomic_save(file, encode(*working, i == 7));
-      if (i == 8) {
-        images();
-        p.notify(L"画像を登録しました");
-      } else
-        showFolder(path);
+    if (i == 6 || i == 8) {
+      exportImage(i);
       return;
     }
     if (i == 9) {
-      if (temporary) {
-        p.notify(L"一時モードでは保存できません");
+      if (temporary || activePicture <= 0) {
+        p.notify(L"一時画像は履歴に保存できません");
         return;
       }
       auto im = working;
       if (!worker.submit(
-              [this, im](Store &db) {
-                return ack(
-                    db.append({now(), 0, "Clipvionyx", Origin::edited, *im}),
-                    L"編集画像を保存しました");
+              [this, im, source = activePicture, ticket = p.workspace.epoch](Store &db) {
+                auto r = db.append({now(), 0, "Clipvionyx", Origin::edited, *im, source});
+                return [this, ticket, ok = r.index() == 1] {
+                  if (ticket != p.workspace.epoch || closing) return;
+                  if (ok) {
+                    returnList();
+                    p.notify(L"別の画像履歴に保存しました");
+                  } else
+                    p.notify(L"原本を残して保存できません。容量・件数を確認するかPNG出力を使用");
+                };
               },
               true))
         issue();
@@ -680,18 +867,64 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if (id == 90 && !p.ocrOrigin.empty()) {
+    sourceTemplate.clear();
+    p.form(ui::Workspace::result, L"OCR 完了  /  原文と訳文", p.ocrOrigin);
+    return;
+  }
+  if (id == 139 && p.page == 1) {
+    p.copyKeys = !p.copyKeys;
+    try { savePrefs(); } catch (...) { p.copyKeys = !p.copyKeys; throw; }
+    menu(0);
+    return;
+  }
+  if (id == 140 && p.page == 2) {
+    editing = 0;
+    p.form(2, L"定型文を複製", p.field(2), p.field(0) + L"（コピー）", p.field(1));
+    return;
+  }
+  if (p.page == ui::Workspace::canvas && id >= 120 && id <= 138) {
+    canvasAction(id);
+    return;
+  }
+  if (id == 90 && (p.page == ui::Workspace::resize || p.page == ui::Workspace::jpeg ||
+                   p.page == 7 || (p.page == 6 && p.editorMenu))) {
+    openCanvas();
+    return;
+  }
+  if (id == 91 && p.page == ui::Workspace::resize) {
+    const auto w=ui::number(p.field(0),32000000), h=ui::number(p.field(1),32000000);
+    if (!w || !h || 1LL * *w * *h > 32000000) {
+      p.notify(L"正の整数で合計3,200万画素以下を指定してください");
+      return;
+    }
+    openCanvas({},1,std::to_wstring(*w)+L" "+std::to_wstring(*h));
+    return;
+  }
+  if (id == 91 && p.page == ui::Workspace::jpeg) {
+    auto n=ui::number(p.field(0),100);
+    if (!n) { p.notify(L"品質は1～100で指定してください"); return; }
+    quality = *n;
+    exportImage(7);
+    return;
+  }
   if (p.page == ui::Workspace::result && id >= 110 && id <= 115) {
     auto original = p.field(2);
     if (id == 113) {
+      p.ocrOrigin = original;
       p.form(4, L"原文のコピーを加工", original);
       return;
     }
     auto text = ui::ocrCopy(original, p.field(3), id <= 112 ? id-110 : id-114);
     if (!text) {
+      p.heading = L"OCR 完了  /  訳文を入力してください";
+      p.refresh();
       p.notify(L"訳文を入力してください");
       SetFocus(p.fields[3]);
       return;
     }
+    p.heading = L"OCR 完了  /  原文と訳文";
+    p.refresh();
     copyText(*text, id >= 114);
     return;
   }
@@ -707,8 +940,7 @@ void command(int id) {
     if (p.detail || p.page == 3 || p.page == 4) {
       p.detail = false;
       p.form(0, L"");
-      working.reset();
-      activePicture = 0;
+      clearEdit();
       if (p.tab == 1)
         reload();
     } else
@@ -811,7 +1043,7 @@ void command(int id) {
     return;
   }
   if (id == 64 && working) {
-    menu(2);
+    openCanvas();
     return;
   }
   if (id == 65) {
@@ -895,10 +1127,14 @@ void command(int id) {
       return;
     }
     if (p.page == 7 && working) {
-      working = std::make_shared<Image>(transform(*working, editOption, body));
-      edited = true;
-      menu(2);
-      p.notify(L"編集を適用しました。保存で新しい履歴に追加");
+      if (editOption == 6) {
+        if (body.empty() || body.size()>512 || body.find_first_of(L"\r\n")!=body.npos) {
+          p.notify(L"注釈は1行512文字以内で指定してください");
+          return;
+        }
+        body = std::to_wstring(textOrigin.x) + L" " + std::to_wstring(textOrigin.y) + L" " + body;
+      }
+      openCanvas({},editOption == 6 ? 5 : editOption,body);
       return;
     }
     if (p.page == 5) {

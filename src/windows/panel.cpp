@@ -33,8 +33,8 @@ static bool picture(ID2D1RenderTarget *rt, const Image &im, D2D1_RECT_F box,
                     float zoom = 0, float dx = 0, float dy = 0) {
   if (im.bytes.empty() || im.bytes.size() > 128u * 1024 * 1024)
     return false;
-  if (im.format == Encoding::dib && im.bytes.size() >= 40 && im.width <= 176 &&
-      im.height <= 176) {
+  if (im.format == Encoding::dib && im.bytes.size() >= 40 && im.width <= 1024 &&
+      im.height <= 1024) {
     BITMAPINFOHEADER head;
     memcpy(&head, im.bytes.data(), 40);
     if (head.biSize == 40 && head.biHeight == -int(im.height) &&
@@ -233,9 +233,68 @@ bool Panel::render(HDC dc, int w, int h) {
           true, true);
   };
   if (page) {
-    label(heading, 20, 53, W - 162, 34, 19, fg, true);
-    button(W - 130, 54, 112, 90, L"一覧に戻る");
-    if (page == ui::Workspace::reading) {
+    label(heading, 20, 53, W - (page==1 || page==2 ? 324 : 162), 34, 19, fg, true);
+    if (page == 1)
+      button(W - 304,54,164,139,copyKeys ? L"キー：コピーのみ" : L"キー：貼り付け");
+    if (page == 2)
+      button(W - 304,54,164,140,L"複製して編集");
+    button(W - 130, 54, 112, 90,
+           !ocrOrigin.empty() ? L"OCR に戻る" :
+           page == ui::Workspace::canvas ? L"編集を破棄" :
+           page == ui::Workspace::resize || page == ui::Workspace::jpeg ||
+           page == 7 || editorMenu ? L"編集へ戻る" : L"一覧に戻る");
+    if (page == ui::Workspace::canvas && canvasPreview) {
+      const int ops[] = {0,2,3,4,5};
+      const wchar_t *names[] = {L"切り抜き", L"モザイク", L"枠線", L"矢印", L"文字"};
+      for (int j=0; j<5; ++j) {
+        auto b = grid.action(j,5,0);
+        button(b.x,96,b.w,120+ops[j],names[j],brush==ops[j]);
+      }
+      auto c = grid.canvas();
+      block(c.x-6,c.y-7,c.w+12,c.h+14,colors.surface);
+      auto v = projection();
+      auto rect = RectF(float(v.left), float(v.top), float(v.left+v.w), float(v.top+v.h));
+      if (!picture(rt.Get(), *canvasPreview, rect))
+        label(L"プレビューを表示できません",c.x,c.y,c.w,32,14,colors.warn);
+      auto selected = drag ? drag : selection;
+      if (selected) {
+        auto a = selected->area();
+        auto convert = [&](int x, int y) {
+          return Point2F(float(v.left+x*v.w/pixelsX), float(v.top+y*v.h/pixelsY));
+        };
+        auto p1=convert(a.x,a.y),p2=convert(a.x+a.w,a.y+a.h);
+        for (int layer=0; layer<2; ++layer) {
+          ink->SetColor(ColorF(layer ? active : bg));
+          float s = layer ? 1.5f : 4.f;
+          if (brush == 4) {
+            auto end = convert(selected->end.x,selected->end.y);
+            rt->DrawLine(convert(selected->start.x,selected->start.y),end,ink.Get(),s);
+            rt->DrawEllipse(Ellipse(end,4,4),ink.Get(),s);
+          } else {
+            rt->DrawRectangle(RectF(p1.x,p1.y,p2.x,p2.y),ink.Get(),s);
+          }
+        }
+      }
+      const wchar_t *actions[] = {L"元に戻す", L"サイズ変更", L"画像コピー", L"別保存…",
+                                  L"詳細で確認", L"数値で編集", L"PNG 出力", L"JPEG 品質…"};
+      for (int j=0; j<8; ++j) {
+        auto b=grid.action(j%4,4,j/4);
+        button(b.x,b.y,b.w,130+j,actions[j],j==3);
+      }
+    } else if (page == ui::Workspace::resize || page == ui::Workspace::jpeg) {
+      const bool size = page == ui::Workspace::resize;
+      for (int i=0; i<(size ? 2 : 1); ++i) {
+        auto b=grid.field(page,i);
+        label(!size ? L"JPEG 品質  1 〜 100" : i ? L"高さ (px)" : L"幅 (px)",
+              b.x,b.y-37,b.w,27,15,dim,true);
+        block(b.x-7,b.y-7,b.w+14,38,soft);
+      }
+      label(size ? L"縦横を個別に指定  /  最大 3,200 万画素" :
+                   L"透過なし  /  原画像とは別に Exports へ保存",
+            20,198,W-40,36,14,dim);
+      auto b=grid.action(0,2,0);
+      button(b.x,b.y,b.w,91,size ? L"サイズを適用" : L"JPEG を保存",true);
+    } else if (page == ui::Workspace::reading) {
       block(16, 107, grid.content(), 102, colors.surface);
       label(L"文字を認識中…", 34, 122, W - 68, 30, 18, active, true);
       label(L"Windows OCR を使用中です。戻ると結果を破棄します。",
@@ -422,9 +481,13 @@ bool Panel::render(HDC dc, int w, int h) {
     label(notice, 16, H - 35, grid.content(), 30, 14,
           hasError ? colors.warn : active, true, true);
   else
-    label(page ? L"F6  操作を選択     Enter  実行     Esc  戻る"
+    label(page == ui::Workspace::canvas ?
+              (brush == 5 ? L"配置位置をクリックして文字を入力  /  Ctrl+Z で元に戻す" :
+                            L"画像上をドラッグ  /  Ctrl+Z で元に戻す  /  数値指定も可能")
+          : page ? L"F6  操作を選択     Enter  実行     Esc  戻る"
           : detail ? L"＋ / −  拡大・縮小     矢印  移動     Esc  戻る"
           : tab == 2 ? L"クリック  操作の詳細     元ファイルは変更しません"
+          : copyKeys ? L"クリック・Enter・1〜Z  コピー     Space  詳細     F6  操作"
           : L"クリック  コピー     Enter・1〜Z  貼付     Space  詳細     F6  操作",
           20, H - 35, W - 40, 30, 13, dim, true, true);
   return SUCCEEDED(rt->EndDraw());
@@ -482,6 +545,10 @@ bool Panel::key(int k) {
       action(58);
     return true;
   }
+  if (page == ui::Workspace::canvas && ctrl && k == 'Z') {
+    action(130);
+    return true;
+  }
   if (k == VK_F6 && !buttons.empty()) {
     focus = (focus + 1) % buttons.size();
     refresh();
@@ -498,8 +565,14 @@ bool Panel::key(int k) {
     return true;
   }
   if (page) {
-    if (k == VK_TAB && page != 1 && page != 6 && page != ui::Workspace::reading) {
-      SetFocus(page == 2 ? fields[0] : fields[2]);
+    if (k == VK_TAB && (page == ui::Workspace::resize || page == ui::Workspace::jpeg)) {
+      SetFocus(fields[GetKeyState(VK_SHIFT)<0 && page == ui::Workspace::resize ? 1 : 0]);
+      return true;
+    }
+    if (k == VK_TAB && page != 1 && page != 6 && page != ui::Workspace::reading &&
+        page != ui::Workspace::canvas) {
+      SetFocus(GetKeyState(VK_SHIFT)<0 ? fields[page == ui::Workspace::result ? 3 : 2]
+                                         : fields[page == 2 ? 0 : 2]);
       return true;
     }
     return false;
@@ -574,10 +647,10 @@ bool Panel::key(int k) {
       } else
         action(5);
     } else if (k == VK_RETURN)
-      action(0);
+      action(copyKeys && tab != 2 ? 1 : 0);
     else if (int item = policy::directKey(k, ctrl, detail, int(rows.size())); item >= 0) {
       select(item);
-      action(0);
+      action(copyKeys && tab != 2 ? 1 : 0);
     }
   } else
     return false;
@@ -625,6 +698,19 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     }
     auto hit = p->hit(MulDiv(x, 96, p->dpi), MulDiv(y, 96, p->dpi));
+    if (p->page == ui::Workspace::canvas && p->canvasPreview) {
+      const auto v = p->projection();
+      ui::Pt pos{MulDiv(x,96,p->dpi),MulDiv(y,96,p->dpi)};
+      if (v.contains(pos)) {
+        SetFocus(h);
+        p->press.reset();
+        p->selection.reset();
+        p->drag = ui::Drag{v.pixel(pos),v.pixel(pos)};
+        SetCapture(h);
+        p->refresh();
+        return 0;
+      }
+    }
     p->press = p->intent(hit);
     p->pressed = {x, y};
     p->pan = !p->page && p->detail && p->tab == 1 && y >= MulDiv(145, p->dpi, 96) &&
@@ -635,6 +721,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   case WM_CANCELMODE:
   case WM_CAPTURECHANGED:
+    if (p->drag) {
+      p->drag.reset();
+      p->refresh();
+    }
     p->press.reset();
     p->pan = false;
     break;
@@ -646,6 +736,18 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   case WM_MOUSEMOVE:
   case WM_LBUTTONUP: {
+    if (p->page == ui::Workspace::canvas && p->drag) {
+      const auto v = p->projection();
+      p->drag->end = v.pixel({MulDiv(GET_X_LPARAM(l),96,p->dpi),
+                              MulDiv(GET_Y_LPARAM(l),96,p->dpi)});
+      if (m == WM_LBUTTONUP) {
+        p->selection = std::exchange(p->drag,std::nullopt);
+        ReleaseCapture();
+        p->action(138);
+      }
+      p->refresh();
+      return 0;
+    }
     if (m == WM_MOUSEMOVE && (w & MK_LBUTTON)) {
       int dx = GET_X_LPARAM(l) - p->pressed.x,
           dy = GET_Y_LPARAM(l) - p->pressed.y;
@@ -849,7 +951,9 @@ void Panel::layout() {
   ShowWindow(search, page ? SW_HIDE : SW_SHOWNA);
   for (int i = 0; i < 4; i++) {
     bool show = (page == 2 && i < 3) || (i == 2 && page >= 3 && page <= 9 && page != 6)
-                || (page == ui::Workspace::result && i >= 2);
+                || (page == ui::Workspace::result && i >= 2)
+                || (page == ui::Workspace::resize && i < 2)
+                || (page == ui::Workspace::jpeg && i == 0);
     const auto box = grid.field(page, i);
     MoveWindow(fields[i], px(box.x), px(box.y), px(box.w), px(box.h), TRUE);
     ShowWindow(fields[i], show ? SW_SHOWNA : SW_HIDE);
@@ -859,6 +963,17 @@ void Panel::layout() {
 void Panel::form(int n, std::wstring title, std::wstring body,
                  std::wstring name, std::wstring group) {
   invalidateTargets();
+  if (page == ui::Workspace::canvas && n != ui::Workspace::canvas) {
+    canvasPreview.reset();
+    selection.reset();
+  }
+  // Keep the translation edit, including its undo history, across a
+  // nested edit of the OCR copy only. Leaving the form clears both.
+  const bool keepDraft = !ocrOrigin.empty() &&
+                        (n == 4 || n == 8 || n == ui::Workspace::result);
+  if (!keepDraft || n == ui::Workspace::result)
+    ocrOrigin.clear();
+  editorMenu = false;
   workspace.leave();
   page = n;
   KillTimer(hwnd, 9);
@@ -870,11 +985,14 @@ void Panel::form(int n, std::wstring title, std::wstring body,
   SetWindowText(fields[1], group.c_str());
   SendMessage(fields[2], EM_SETREADONLY, n == ui::Workspace::result, 0);
   SetWindowText(fields[2], body.c_str());
-  SetWindowText(fields[3], L"");
+  if (!keepDraft)
+    SetWindowText(fields[3], L"");
   for (auto f : fields)
-    SendMessage(f, EM_EMPTYUNDOBUFFER, 0, 0);
+    if (f != fields[3] || !keepDraft)
+      SendMessage(f, EM_EMPTYUNDOBUFFER, 0, 0);
   layout();
-  SetFocus(n == 2 ? fields[0] : n >= 3 && n != 6 && n != ui::Workspace::reading ? fields[2] : hwnd);
+  SetFocus(n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
+           (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result ? fields[2] : hwnd);
 }
 void Panel::action(int id) {
   if (id == 51) {
@@ -939,14 +1057,16 @@ int Panel::run() {
           continue;
         }
         if (msg.wParam == VK_TAB) {
-          if (page == ui::Workspace::result) {
-            SetFocus(msg.hwnd == fields[2] ? fields[3] : hwnd);
-            continue;
+          const int first = (page == ui::Workspace::result || (page != 2 && page < 10)) ? 2 : 0;
+          const int last = page == ui::Workspace::result ? 3 :
+                           page == ui::Workspace::jpeg ? 0 : page == ui::Workspace::resize ? 1 : 2;
+          const int direction = GetKeyState(VK_SHIFT)<0 ? -1 : 1;
+          for (int i = first; i <= last; ++i) {
+            if (msg.hwnd != fields[i]) continue;
+            const int j = i + direction;
+            SetFocus(j < first || j > last ? hwnd : fields[j]);
+            break;
           }
-          SetFocus(page == 2 ? fields[msg.hwnd == fields[0]   ? 1
-                                      : msg.hwnd == fields[1] ? 2
-                                                              : 0]
-                             : hwnd);
           continue;
         }
       }

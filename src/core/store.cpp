@@ -138,7 +138,9 @@ public:
   }
   Ack append(const Event &e) override {
     std::string key;
-    if (pictures)
+    // Derived saves may be rejected by the source-retention check. In
+    // that path do not stage a new image on disk before checking capacity.
+    if (pictures && !e.retain_source)
       if (auto image = std::get_if<Image>(&e.payload)) {
         auto stage = guard([&] {
           auto l = settings(db);
@@ -206,8 +208,21 @@ public:
         }
       }
       trim(db, limits, kind);
+      if (e.retain_source != 0) {
+        require(kind == 1 && e.origin == Origin::edited && e.retain_source > 0 &&
+                e.retain_source != id);
+        require(scalar(db, "SELECT EXISTS(SELECT 1 FROM history WHERE id=? AND kind=1)",
+                       e.retain_source), Error::full);
+      }
       require(scalar(db, "SELECT EXISTS(SELECT 1 FROM history WHERE id=?)", id),
               Error::full);
+      if (pictures && e.retain_source) {
+        // In the rare event of interruption between the file and SQL
+        // commits, startup recovery retains the unreferenced original.
+        auto retained = pictures->put(std::get<Image>(e.payload), e.utc_ms);
+        require(!retained.empty(), Error::io);
+        run(db, "INSERT INTO assets VALUES(?,?)", id, retained);
+      }
       return id;
     });
   }

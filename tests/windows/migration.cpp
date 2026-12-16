@@ -87,6 +87,7 @@ int main() {
   atomic_save(root / "test.txt.part", Bytes{0});
   atomic_save(prefs, Bytes{1}, true);
   CHECK(load_file(prefs) == Bytes{1});
+  const auto untouched = image.bytes;
   auto png = encode(image, false);
   auto jpg = encode(image, true);
   CHECK(jpg[0] == 255 && jpg[1] == 216 && png[0] == 137);
@@ -100,6 +101,12 @@ int main() {
   for (int i = 2; i <= 5; i++)
     CHECK(transform(image, i, i == 5 ? L"1 2 Test" : L"1 1 100 50").bytes !=
           image.bytes);
+  CHECK(transform(image, 4, L"110 60 -100 -10").bytes != untouched);
+  CHECK(transform(image, 4, L"110 60 0 -30").bytes != untouched);
+  CHECK(transform(image, 4, L"110 60 -100 0").bytes != untouched);
+  CHECK(encode(image, true, 1).size() > 2);
+  CHECK(encode(image, true, 100).size() > 2);
+  CHECK(image.bytes == untouched);
   CHECK(colorText(L"1, 2, 3").starts_with(L"#010203"));
   CHECK(colorText(L"#ff0000").ends_with(L"rgb(255, 0, 0)"));
   for (bool en : {false, true}) {

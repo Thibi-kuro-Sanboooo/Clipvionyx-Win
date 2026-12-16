@@ -182,9 +182,7 @@ public:
     p.rows.clear();
     p.reset();
     p.detail = false;
-    working.reset();
-    edited = false;
-    activePicture = 0;
+    clearEdit();
     p.loading = false;
     if (temporary && tab != 3) {
       for (auto &[id, e] : memory) {
@@ -345,8 +343,7 @@ public:
       p.rows.clear();
       p.select(0);
       p.detail = false;
-      working.reset();
-      activePicture = 0;
+      clearEdit();
     }
   }
   void activate(int mode) {

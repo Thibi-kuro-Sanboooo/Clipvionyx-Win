@@ -273,7 +273,8 @@ Image Library::thumb(Store &db, Id id) {
   atomic_save(path, disk(miniature), true);
   return miniature;
 }
-Bytes encode(const Image &src, bool jpeg) {
+Bytes encode(const Image &src, bool jpeg, int quality) {
+  require(!jpeg || (quality >= 1 && quality <= 100));
   auto im = raster(src);
   ComPtr<IWICImagingFactory> f;
   ComPtr<IStream> stream;
@@ -292,7 +293,7 @@ Bytes encode(const Image &src, bool jpeg) {
     prop.pstrName = const_cast<wchar_t *>(L"ImageQuality");
     VARIANT val{};
     val.vt = VT_R4;
-    val.fltVal = .78f;
+    val.fltVal = quality / 100.f;
     ok(options->Write(1, &prop, &val));
   }
   ok(frame->Initialize(options.Get()));

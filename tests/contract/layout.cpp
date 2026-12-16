@@ -48,6 +48,19 @@ bool validate(Layout g, int step) {
                       !separate(g.field(page,0),b)))
       return false;
   }
+  const auto canvas = g.canvas();
+  if (!inside(canvas) || canvas.h < 200 || canvas.y < 140 ||
+      !separate(canvas,g.action(0,4,0))) return false;
+  const auto w = g.field(Workspace::resize, 0), h = g.field(Workspace::resize, 1);
+  if (!inside(w) || !inside(h) || !separate(w,h)) return false;
+  for (auto [x,y] : std::array<Pt,5>{{{320,160},{4000,3000},{1,1},{50,1000},{9,6}}}) {
+    auto v = Projection::fit(canvas,x,y);
+    const auto tail = v.pixel({canvas.x+canvas.w+100,canvas.y+canvas.h+100});
+    const auto head = v.pixel({-1,-1});
+    if (head.x || head.y || tail.x != x-1 || tail.y != y-1) return false;
+    const auto bounds = Drag{tail,head}.area();
+    if (bounds.x || bounds.y || bounds.w != x || bounds.h != y) return false;
+  }
   auto a = g.field(Workspace::result, 2), b = g.field(Workspace::result, 3);
   if (!inside(a) || !inside(b) || !separate(a,b) || a.y+a.h+35>b.y ||
       b.y+b.h+8>g.bar() || a.h<85 || b.h<85) return false;
@@ -65,6 +78,15 @@ int main() {
   if (ocrCopy(L"A",L"　",1) || ocrCopy(L"A",L"",2) ||
       ocrCopy(L"A",L"訳",0) != L"A" || ocrCopy(L"A",L"訳",1) != L"訳" ||
       ocrCopy(L"A",L"訳",2) != L"A\r\n\r\n訳") return 4;
+  if (number(L"0",100) || number(L"-3",100) || number(L"12px",100) ||
+      number(L"32000001",32000000) || number(L"21474836480000",32000000) ||
+      number(L"100",100) != 100 || number(L"1",100) != 1) return 5;
+  struct Frame { std::string bytes; int id; };
+  Undo<Frame> u;
+  for (int i=0;i<22;++i) u.keep(std::make_shared<Frame>(Frame{"test",i}));
+  if (!u.original || u.original->id != 0 || u.frames.size()!=16) return 6;
+  for (int i=21; i>=6; --i) if (u.pop()->id != i) return 7;
+  if (u.pop()->id != 0 || u.pop()) return 8;
   int cases = 0;
   for (int dpi : {96,120,144,192})
     for (int w : {800,1024,1280,1366,1920,2560,3840})

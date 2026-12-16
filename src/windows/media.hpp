@@ -9,7 +9,7 @@ void atomic_save(const fs::path &, const Bytes &, bool replace = false);
 Bytes load_file(const fs::path &);
 Image raster(const Image &, int maxSide = 0);
 Image dib32(int w, int h);
-Bytes encode(const Image &, bool jpeg);
+Bytes encode(const Image &, bool jpeg, int quality = 78);
 struct Library : Pictures {
   fs::path dir;
   std::mutex snapshot;

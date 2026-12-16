@@ -31,6 +31,15 @@ struct Panel {
   bool pan = false;
   float zoom = 0, offsetX = 0, offsetY = 0;
   ui::Workspace workspace;
+  std::wstring ocrOrigin;
+  bool editorMenu = false, copyKeys = false;
+  std::shared_ptr<Image> canvasPreview;
+  int pixelsX{}, pixelsY{}, brush{};
+  std::optional<ui::Drag> drag;
+  std::optional<ui::Drag> selection;
+  ui::Projection projection() const {
+    return ui::Projection::fit(grid.canvas(), pixelsX, pixelsY);
+  }
   HWND fields[4]{};
   struct Button {
     int x, y, w, id;
@@ -70,6 +79,7 @@ struct Panel {
   }
   void invalidateTargets() {
     ++revision;
+    drag.reset();
     press.reset();
     hover = {};
     focus = -1;
