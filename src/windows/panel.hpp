@@ -1,6 +1,7 @@
 #pragma once
 #include <clipvionyx/core/store.hpp>
 #include <functional>
+#include "layout.hpp"
 #include <clipvionyx/core/runtime_policy.hpp>
 #include <windows.h>
 namespace clipvionyx {
@@ -20,7 +21,9 @@ struct Panel {
   policy::Hit hover;
   std::optional<policy::Intent> press;
   std::uint64_t revision{};
-  bool dark = false, detail = false, lab = false;
+  ui::Layout grid;
+  bool dark = true, detail = false, lab = false;
+  bool loading = false, monitored = false, hasError = false, ephemeral = false;
   std::wstring status, notice, heading;
   bool notices = true, autoHide = true, muting = false;
   int page = 0, focus = -1, fontSize = 15, step = 36;
@@ -46,7 +49,7 @@ struct Panel {
     focus = -1;
   }
   void action(int id);
-  int lines() const { return 324 / step; }
+  int lines() const { return grid.lines(step); }
 
   std::vector<Entry> rows;
   std::function<void()> reload, hide, pause, viewport;
@@ -75,8 +78,9 @@ struct Panel {
   bool render(HDC, int, int);
   void create();
   void show();
+  bool placing = false;
+  void position(POINT anchor, int requestedDpi, bool reveal);
   int run();
 };
-constexpr int width = 524, height = 584, visible = 9;
 constexpr wchar_t keys[] = L"1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 } // namespace clipvionyx

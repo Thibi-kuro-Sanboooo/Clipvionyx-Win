@@ -55,6 +55,9 @@ public:
 #include "actions.inc"
   Worker worker;
   void status() {
+    p.monitored = !paused;
+    p.hasError = failed;
+    p.ephemeral = temporary;
     p.status = closing  ? L"保存後に終了"
                : paused ? L"監視停止"
                : failed ? L"保存・取得エラー"
@@ -181,6 +184,7 @@ public:
     p.detail = false;
     working.reset();
     activePicture = 0;
+    p.loading = false;
     if (temporary && tab != 3) {
       for (auto &[id, e] : memory) {
         if (e.payload.index() != tab)
@@ -201,6 +205,7 @@ public:
       return;
     }
     p.select(0);
+    p.loading = true;
     if (!worker.list([this, token, tab,
                         query = Query{utf8(q), tab == 3 ? 0 : before[tab], 36,
                                       pinnedOnly && tab != 3, sourceFilter,
@@ -251,6 +256,7 @@ public:
           return [this, token, ok, entries = std::move(entries)]() mutable {
             if (token != generation)
               return;
+            p.loading = false;
             if (!ok || entries.size() > 36) {
               issue();
               return;
@@ -537,8 +543,11 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
     break;
   case WM_CONTEXTMENU: {
     POINT pt{short(LOWORD(l)), short(HIWORD(l))};
-    if (l == -1)
-      GetCursorPos(&pt);
+    if (l == -1) {
+      auto row = app.p.grid.row(app.p.index - app.p.first, app.p.step);
+      pt = {MulDiv(row.x + 38, app.p.dpi, 96), MulDiv(row.y + 12, app.p.dpi, 96)};
+      ClientToScreen(h, &pt);
+    }
     POINT c = pt;
     ScreenToClient(h, &c);
     if (app.p.page || app.p.detail || app.p.rows.empty())

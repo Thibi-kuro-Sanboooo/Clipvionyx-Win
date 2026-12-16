@@ -145,10 +145,10 @@ bool Panel::render(HDC dc, int w, int h) {
       FAILED(rt->CreateSolidColorBrush(ColorF(0u), &ink)))
     return false;
   rt->BeginDraw();
-  unsigned bg = dark ? 0x131922 : 0xf6f8fc, fg = dark ? 0xf3f6ff : 0x172338,
-           dim = dark ? 0xb0bed1 : 0x52647a,
-           active = dark ? 0x86e1ca : 0x006c60,
-           tint = dark ? 0x193d3d : 0xdaf4ed, soft = dark ? 0x253043 : 0xe6ebf3;
+  const auto colors = ui::Palette::theme(dark);
+  const auto bg = colors.bg, fg = colors.fg, dim = colors.muted,
+             active = colors.accent, tint = colors.tint, soft = colors.soft;
+  const auto W = grid.width, H = grid.height, barY = grid.bar();
   rt->Clear(ColorF(bg));
   auto block = [&](float x, float y, float a, float b, unsigned c,
                    float r = 7) {
@@ -156,42 +156,66 @@ bool Panel::render(HDC dc, int w, int h) {
     rt->FillRoundedRectangle(RoundedRect(RectF(x, y, x + a, y + b), r, r),
                              ink.Get());
   };
+  struct Style {
+    float size;
+    bool bold, center, wrap;
+    ComPtr<IDWriteTextFormat> font;
+  };
+  std::vector<Style> styles;
   auto label = [&](std::wstring s, float x, float y, float a, float b,
                    float size, unsigned c, bool bold = false,
                    bool center = false, bool wrap = false) {
+    auto cached = std::find_if(styles.begin(), styles.end(), [&](const Style &f) {
+      return size == f.size && bold == f.bold && center == f.center && wrap == f.wrap;
+    });
     ComPtr<IDWriteTextFormat> fmt;
-    if (FAILED(write->CreateTextFormat(
-            L"Yu Gothic UI", nullptr,
-            bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size,
-            L"ja-JP", &fmt)))
-      return;
-    if (!wrap) {
+    if (cached != styles.end()) {
+      fmt = cached->font;
+    } else {
+      if (FAILED(write->CreateTextFormat(
+              L"Yu Gothic UI", nullptr,
+              bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size,
+              L"ja-JP", &fmt)))
+        return;
+      if (!wrap) {
+        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        ComPtr<IDWriteInlineObject> dots;
+        write->CreateEllipsisTrimmingSign(fmt.Get(), &dots);
+        fmt->SetTrimming(&trim, dots.Get());
+      }
+      if (center)
+        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+      styles.push_back({size, bold, center, wrap, fmt});
+    }
+    if (!wrap)
       for (auto &ch : s)
         if (ch == 10 || ch == 13 || ch == 9)
           ch = ' ';
-      fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-      fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-      DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-      ComPtr<IDWriteInlineObject> dots;
-      write->CreateEllipsisTrimmingSign(fmt.Get(), &dots);
-      fmt->SetTrimming(&trim, dots.Get());
-    }
-    if (center)
-      fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     ink->SetColor(ColorF(c));
     rt->DrawText(s.c_str(), UINT(s.size()), fmt.Get(),
                  RectF(x, y, x + a, y + b), ink.Get(),
                  D2D1_DRAW_TEXT_OPTIONS_CLIP);
   };
-  block(19, 17, 21, 21, active, 6);
-  block(24, 22, 11, 3, bg, 1);
-  block(24, 29, 7, 3, bg, 1);
-  label(L"Clipvionyx", 49, 9, 126, 34, 21, fg, true);
-  label(status, 182, 10, 205, 32, 13, dim, true);
-  block(393, 12, 70, 30, hover.area == Area::monitor ? tint : soft);
-  label(lab ? L"テーマ" : L"監視切替", 393, 12, 70, 30, 13, fg, true, true);
-  label(L"×", 468, 8, 44, 36, 22, hover.area == Area::close ? active : dim, false, true);
+  // The only permanent controls above the list are monitoring and close.
+  block(17, 14, 25, 25, active, 7);
+  block(22, 19, 15, 3, bg, 1);
+  block(22, 25, 11, 3, bg, 1);
+  block(22, 31, 7, 2, bg, 1);
+  label(L"Clipvionyx", 50, 9, 119, 34, 21, fg, true);
+  const auto monitor = grid.monitor(), close = grid.close();
+  const auto indicator = hasError ? colors.warn : !monitored ? colors.quiet :
+                         ephemeral ? active : colors.good;
+  block(167, 22, 8, 8, indicator, 4);
+  label(status, 182, 10, monitor.x - 186, 32, 13, indicator, true);
+  block(monitor.x, monitor.y, monitor.w, monitor.h,
+        hover.area == Area::monitor ? tint : soft);
+  label(lab ? L"テーマ" : monitored ? L"一時停止" : L"監視再開",
+        monitor.x, monitor.y, monitor.w, monitor.h, 13, fg, true, true);
+  label(L"×", close.x, close.y, close.w, close.h, 22,
+        hover.area == Area::close ? active : dim, false, true);
   buttons.clear();
   auto button = [&](int x, int y, int w, int id, std::wstring title,
                     bool primary = false) {
@@ -200,160 +224,189 @@ bool Panel::render(HDC dc, int w, int h) {
     bool hot = hover == Hit{Area::button, id} || focus == order;
     if (focus == order)
       block(x - 2, y - 2, w + 4, 35, active);
-    block(x, y, w, 31, primary ? active : hot ? tint : soft);
+    block(x, y, w, 31, primary ? active : hot ? colors.hover : soft);
     label(title, x, y, w, 31, 14,
           primary   ? bg
-          : id == 3 ? (dark ? 0xffadaa : 0xa23240)
+          : id == 3 ? colors.warn
           : hot     ? active
                     : fg,
           true, true);
   };
   if (page) {
-    label(heading, 20, 53, 360, 34, 19, fg, true);
-    button(394, 54, 112, 90, L"一覧に戻る");
+    label(heading, 20, 53, W - 162, 34, 19, fg, true);
+    button(W - 130, 54, 112, 90, L"一覧に戻る");
     if (page == 1 || page == 6) {
-      for (int i = 0; i < int(options.size()); i++) {
-        int y = 101 + (i / 2) * 64, x = 16 + (i % 2) * 250;
-        button(x, y, 241, 200 + i, options[i].first);
-        label(options[i].second, x + 6, y + 32, 232, 25, 13, dim);
+      for (int i = 0; i < int(options.size()); ++i) {
+        auto box = grid.option(i);
+        const bool danger = options[i].first.find(L"削除") != std::wstring::npos ||
+                            options[i].first == L"上限を適用";
+        const int order = int(buttons.size());
+        buttons.push_back({box.x, box.y, box.w, 200 + i, options[i].first});
+        const bool highlighted = hover == Hit{Area::button, 200 + i} || focus == order;
+        if (focus == order)
+          block(box.x - 2, box.y - 2, box.w + 4, box.h + 4, active);
+        block(box.x, box.y, box.w, box.h, highlighted ? colors.hover : colors.surface);
+        int y = box.y + (box.h - 43) / 2;
+        label(options[i].first, box.x + 12, y, box.w - 28, 22, 14,
+              danger ? colors.warn : highlighted ? active : fg, true);
+        label(options[i].second, box.x + 12, y + 22, box.w - 24, 20, 13, dim);
       }
     } else {
       if (page == 2) {
         label(L"タイトル", 22, 96, 200, 24, 14, dim, true);
-        label(L"グループ", 322, 96, 175, 24, 14, dim, true);
-        block(16, 124, 294, 36, soft);
-        block(316, 124, 192, 36, soft);
+        label(L"グループ", W - 202, 96, 175, 24, 14, dim, true);
+        block(16, 124, W - 230, 36, soft);
+        block(W - 208, 124, 192, 36, soft);
       }
-      block(16, page == 2 ? 172 : 103, 492, page == 2 ? 286 : 355, soft);
-      button(16, 474, 112, 91, page == 4 ? L"コピー" : L"保存", true);
+      int input = page == 2 ? 172 : 103;
+      block(16, input, grid.content(), barY - input - 16, soft);
+      const auto edit = [&](int pos, int id, const wchar_t *s) {
+        auto box = grid.action(pos % 4, 4, pos / 4);
+        button(box.x, box.y, box.w, id, s, id == 91);
+      };
+      edit(0, 91, page == 4 ? L"コピー" : page == 7 ? L"適用" :
+                  page == 8 ? L"展開" : page == 9 ? L"変換" : L"保存");
       if (page == 2 || page == 3 || page == 4) {
-        button(136, 474, 110, 92, L"空白を除去");
-        button(254, 474, 110, 93, L"改行を除去");
-        button(372, 474, 136, 94, L"テンプレート");
-        button(16, 514, 112, 95, L"貼り付け");
-        button(136, 514, 110, 96, L"大文字");
-        button(254, 514, 110, 97, L"小文字");
+        edit(1, 92, L"空白を除去");
+        edit(2, 93, L"改行を除去");
+        edit(3, 94, L"テンプレート");
+        edit(4, 95, L"貼り付け");
+        edit(5, 96, L"大文字");
+        edit(6, 97, L"小文字");
       }
     }
   } else {
     const wchar_t *tabs[] = {L"テキスト", L"画像", L"ファイル", L"定型文"};
+    block(16, 53, grid.tabWidth() * 3 - 4, 35, colors.surface, 8);
     for (int i = 0; i < 4; ++i) {
-      float x = i == 3 ? 407.f : 16.f + i * 104;
+      const auto box = grid.tab(i);
       if (tab == i || hover == Hit{Area::tab, i} || i == 3)
-        block(x, 54, 100, 33, tab == i ? tint : soft);
-      label(tabs[i], x, 54, 100, 33, 15, tab == i ? active : dim, true, true);
+        block(box.x, box.y, box.w, box.h, tab == i ? tint : soft);
+      label(tabs[i], box.x, box.y, box.w, box.h, 15, tab == i ? active : dim, true, true);
       if (tab == i)
-        block(x + 34, 85, 32, 2, active);
+        block(box.x + box.w / 2 - 16, 85, 32, 2, active);
     }
-    block(16, 99, 448, 35, soft);
+    block(16, 99, W - 76, 35, soft);
     if (search && GetFocus() == search)
-      block(25, 131, 426, 2, active);
+      block(25, 131, W - 94, 2, active);
     if (!search || (!GetWindowTextLength(search) && GetFocus() != search))
-      label(L"検索    Ctrl + F", 30, 99, 416, 35, 14, dim);
-    if (rows.empty())
-      label(lab        ? L"表示する項目がありません"
-            : tab == 3 ? L"テキスト履歴を右クリックして登録"
-                       : L"コピーした履歴がここに表示されます",
-            18, 210, 488, 100, 17, dim, true, true);
-    else if (detail) {
+      label(L"検索    Ctrl + F", 30, 99, W - 174, 35, 14, dim);
+    if (!rows.empty())
+      label(std::to_wstring(index + 1) + L" / " + std::to_wstring(rows.size()),
+            W - 134, 99, 72, 35, 13, dim, true, true);
+    block(14, 142, W - 28, barY - 151, colors.surface);
+    if (rows.empty()) {
+      const bool query = search && GetWindowTextLength(search);
+      label(loading ? L"読み込み中…" : query ? L"一致する履歴がありません"
+                : tab == 3 ? L"「新規」から定型文を作成できます"
+                : tab == 2 ? L"ファイルのコピー・切り取りをここに記録します"
+                           : L"コピーした履歴がここに表示されます",
+            18, 145, W - 36, barY - 154, 16, dim, true, true);
+    } else if (detail) {
       auto &row = rows[index];
       if (row.image) {
-        if (!picture(rt.Get(), *row.image, RectF(20, 150, 504, 450),
+        if (!picture(rt.Get(), *row.image, RectF(20, 150, W - 20, barY - 15),
                      zoom * 96 / dpi, offsetX, offsetY))
-          label(L"画像を表示できません", 20, 160, 480, 50, 16, fg);
+          label(L"画像を表示できません", 20, 160, W - 40, 50, 16, fg);
       } else
-        label(row.title + L"\n\n" + row.note, 24, 154, 475, 300, 16, fg, false,
+        label(row.title + L"\n\n" + row.note, 24, 154, W - 48, barY - 170, 16, fg, false,
               false, true);
     } else
       for (int i = first; i < std::min(int(rows.size()), first + lines());
            ++i) {
         auto &row = rows[i];
-        float y = 145.f + step * (i - first);
+        const auto box = grid.row(i - first, step);
+        float y = float(box.y);
         bool sel = i == index;
-        if (sel || hover == Hit{Area::row, i})
-          block(16, y, 492, step - 2, sel ? tint : soft);
+        const bool hot = hover == Hit{Area::row, i};
+        if (sel || hot)
+          block(box.x, y, box.w, box.h, sel ? tint : colors.hover);
         if (sel)
-          block(16, y + 6, 3, 22, active, 2);
-        block(26, y + 6, 24, 22, sel ? active : soft, 5);
-        label(std::wstring(1, keys[i]), 26, y + 5, 24, 23, 13, sel ? bg : dim,
-              true, true);
+          block(box.x, y + 6, 3, box.h - 12, active, 2);
+        float mid = y + box.h * .5f;
+        block(26, mid - 11, 24, 22, row.marked ? colors.good : sel ? active : soft, 5);
+        label(std::wstring(1, keys[i]), 26, mid - 11, 24, 22, 13,
+              row.marked || sel ? bg : dim, true, true);
         if (row.image &&
-            !picture(rt.Get(), *row.image, RectF(59, y + 3, 104, y + 31)))
-          label(L"—", 61, y, 42, 34, 14, dim);
-        float left = row.image ? 114.f : 61.f;
-        label(row.title, left, y, 373 - left, step - 2, fontSize, fg, sel);
-        label(tab == 3 && !row.group.empty() ? row.group : row.note, 380, y,
-              118, 34, 12, dim);
-        if (row.marked)
-          block(26, y + 30, 24, 3, active);
+            !picture(rt.Get(), *row.image, RectF(59, y + 2, 104, y + box.h - 2)))
+          label(L"—", 61, y, 42, box.h, 14, dim);
+        const float left = row.image ? 114.f : 61.f;
+        const float meta = std::min(164, W / 4);
+        const float tail = W - 26 - meta;
+        label(row.title, left, y, tail - left - 20, box.h, fontSize, fg, sel);
+        label(tab == 3 && !row.group.empty() ? row.group : row.note, tail, y,
+              meta, box.h, 12, dim);
         if (row.pinned)
-          block(367, y + 14, 6, 6, active);
+          block(tail - 13, mid - 3, 6, 6, active);
       }
     if (!detail && rows.size() > lines()) {
-      block(512, 146, 3, 322, soft, 1);
-      block(512, 146 + 322.f * first / rows.size(), 3,
-            322.f * lines() / rows.size(), dim, 1);
+      const int track = barY - 155;
+      block(W - 11, 146, 3, track, soft, 1);
+      block(W - 11, 146 + float(track) * first / rows.size(), 3,
+            float(track) * lines() / rows.size(), dim, 1);
     }
 
-    button(332, 54, 66, 50, L"設定");
-    button(471, 101, 37, 51, L"×");
-    auto bar =
-        [&](int y,
+    const auto settings = grid.settings();
+    button(settings.x, settings.y, settings.w, 50, L"設定");
+    button(W - 53, 101, 37, 51, L"×");
+    auto bar = [&](int tier,
             std::initializer_list<std::pair<int, const wchar_t *>> items) {
-          int w = 498 / int(items.size()), x = 16;
-          for (auto [id, t] : items) {
-            button(x, y, w - 6, id, t, id == 1);
-            x += w;
-          }
-        };
+      int i = 0;
+      for (auto [id, title] : items) {
+        auto box = grid.action(i++, int(items.size()), tier);
+        button(box.x, box.y, box.w, id, title, id == 1 || (id == 5 && tab == 2));
+      }
+    };
     if (detail && tab == 1) {
-      bar(475, {{90, L"一覧に戻る"},
+      bar(0, {{90, L"一覧に戻る"},
                 {60, L"縮小"},
                 {61, L"拡大"},
                 {62, L"原寸"},
                 {63, L"全体"}});
-      bar(514, {{1, L"コピー"},
+      bar(1, {{1, L"コピー"},
                 {0, L"貼付"},
                 {64, L"画像編集"},
                 {65, L"OCR"},
                 {66, L"保存先"}});
     } else if (detail) {
-      bar(475, {{90, L"一覧に戻る"}, {3, L"削除"}});
+      bar(0, {{90, L"一覧に戻る"}, {3, L"削除"}});
     } else {
       if (tab == 2)
-        bar(475,
+        bar(0,
             {{5, L"詳細"}, {2, L"ピン切替"}, {3, L"削除"}, {54, L"絞り込み"}});
       else if (tab == 3)
-        bar(475, {{1, L"コピー"},
+        bar(0, {{1, L"コピー"},
                   {0, L"貼付"},
                   {52, L"新規"},
                   {53, L"編集"},
                   {3, L"削除"}});
       else
-        bar(475, {{1, L"コピー"},
+        bar(0, {{1, L"コピー"},
                   {0, L"貼付"},
                   {5, L"詳細"},
                   {2, L"ピン切替"},
                   {3, L"削除"}});
       if (tab == 3)
-        bar(514, {{55, L"並び替え"}, {68, L"画像定型"}, {59, L"ツール"}});
+        bar(1, {{55, L"並び替え"}, {68, L"画像定型"}, {59, L"ツール"}});
       else if (tab == 0)
-        bar(514, {{54, L"絞り込み"},
+        bar(1, {{54, L"絞り込み"},
                   {56, L"選択 ±"},
                   {57, L"まとめて"},
                   {58, L"順送り"},
                   {59, L"ツール"}});
       else
-        bar(514, {{54, L"絞り込み"}, {66, L"保存先"}, {59, L"ツール"}});
+        bar(1, {{54, L"絞り込み"}, {66, L"保存先"}, {59, L"ツール"}});
     }
   }
   if (!notice.empty())
-    label(notice, 16, 549, 492, 30, 14, active, true, true);
+    label(notice, 16, H - 35, grid.content(), 30, 14,
+          hasError ? colors.warn : active, true, true);
   else
-    label(
-        page ? L"F6  操作を選択     Enter  実行     Esc  戻る"
-             : L"クリック  コピー     Enter  貼付     Space  詳細     F6  操作",
-        20, 549, 484, 30, 13, dim, true, true);
+    label(page ? L"F6  操作を選択     Enter  実行     Esc  戻る"
+          : detail ? L"＋ / −  拡大・縮小     矢印  移動     Esc  戻る"
+          : tab == 2 ? L"クリック  操作の詳細     元ファイルは変更しません"
+          : L"クリック  コピー     Enter・1〜Z  貼付     Space  詳細     F6  操作",
+          20, H - 35, W - 40, 30, 13, dim, true, true);
   return SUCCEEDED(rt->EndDraw());
 }
 void Panel::refresh() {
@@ -363,7 +416,15 @@ void Panel::refresh() {
     InvalidateRect(search, nullptr, TRUE);
 }
 void Panel::select(int i) {
-  index = std::clamp(i, 0, std::max(0, int(rows.size()) - 1));
+  const int next = std::clamp(i, 0, std::max(0, int(rows.size()) - 1));
+  // A focused action must not silently transfer to a different history item,
+  // even if a wheel/keyboard round trip returns to the same index.
+  if (next != index) {
+    ++revision;
+    press.reset();
+    focus = -1;
+  }
+  index = next;
   if (remember && !rows.empty())
     remember();
   int oldFirst = first;
@@ -375,28 +436,30 @@ void Panel::select(int i) {
 Hit Panel::hit(int x, int y) const {
   for (int i = 0; i < int(buttons.size()); ++i) {
     auto &b = buttons[i];
-    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + 31)
+    int extent = b.id >= 200 ? grid.option(b.id - 200).h : 31;
+    if (ui::Box{b.x, b.y, b.w, extent}.contains(x, y))
       return {Area::button, b.id};
   }
-  if (page && y >= 54)
+  if (grid.monitor().contains(x, y))
+    return {Area::monitor};
+  if (grid.close().contains(x, y))
+    return {Area::close};
+  if (page)
     return {};
-  if (y >= 54 && y < 87)
-    for (int i = 0; i < 4; i++) {
-      int l = i == 3 ? 407 : 16 + 104 * i;
-      if (x >= l && x < l + 100)
-        return {Area::tab, i};
-    }
-  if (y >= 10 && y < 44 && x >= 393 && x < 512)
-    return {x < 465 ? Area::monitor : Area::close};
-  if (!detail && x >= 16 && x < 508 && y >= 145 && y < 145 + lines() * step &&
-      first + (y - 145) / step < int(rows.size()))
-    return {Area::row, first + (y - 145) / step};
+  for (int i = 0; i < 4; ++i)
+    if (grid.tab(i).contains(x, y))
+      return {Area::tab, i};
+  if (!detail)
+    for (int i = 0; i < lines() && i + first < int(rows.size()); ++i)
+      if (grid.row(i, step).contains(x, y))
+        return {Area::row, first + i};
   return {};
 }
 bool Panel::key(int k) {
   bool ctrl = GetKeyState(VK_CONTROL) < 0;
   if (ctrl && GetKeyState(VK_SHIFT) < 0 && k == VK_RETURN) {
-    action(58);
+    if (policy::queueShortcut(tab, page, detail, ephemeral))
+      action(58);
     return true;
   }
   if (k == VK_F6 && !buttons.empty()) {
@@ -420,6 +483,17 @@ bool Panel::key(int k) {
       return true;
     }
     return false;
+  }
+  if (!detail && ctrl && k >= '1' && k <= '4') {
+    tab = k - '1';
+    reload();
+    return true;
+  }
+  if (!detail && !rows.empty() && (k == VK_HOME || k == VK_END ||
+                                   k == VK_NEXT || k == VK_PRIOR)) {
+    select(k == VK_HOME ? 0 : k == VK_END ? int(rows.size()) - 1
+           : index + (k == VK_NEXT ? lines() : -lines()));
+    return true;
   }
   if (ctrl && k == VK_OEM_COMMA) {
     action(50);
@@ -467,7 +541,7 @@ bool Panel::key(int k) {
       action(1);
     else if ((ctrl && k == 'P') || k == VK_F2)
       action(2);
-    else if (k == VK_DELETE)
+    else if (k == VK_DELETE && !(detail && tab == 1))
       action(3);
     else if (ctrl && k == 'N')
       action(4);
@@ -525,7 +599,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   case WM_LBUTTONDOWN: {
     auto x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
-    if (y < MulDiv(45, p->dpi, 96) && x < MulDiv(380, p->dpi, 96)) {
+    if (y < MulDiv(45, p->dpi, 96) && x < MulDiv(p->grid.monitor().x, p->dpi, 96)) {
       ReleaseCapture();
       SendMessage(h, WM_NCLBUTTONDOWN, HTCAPTION, 0);
       return 0;
@@ -534,7 +608,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     p->press = p->intent(hit);
     p->pressed = {x, y};
     p->pan = p->detail && p->tab == 1 && y >= MulDiv(145, p->dpi, 96) &&
-             y < MulDiv(460, p->dpi, 96);
+             y < MulDiv(p->grid.bar() - 15, p->dpi, 96);
     if (p->pan || hit.area == Area::row)
       SetCapture(h);
     return 0;
@@ -631,8 +705,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     break;
   case WM_CTLCOLOREDIT:
-    SetTextColor((HDC)w, p->dark ? RGB(243, 246, 255) : RGB(23, 35, 56));
-    SetBkColor((HDC)w, p->dark ? RGB(37, 48, 67) : RGB(230, 235, 243));
+    SetTextColor((HDC)w, p->dark ? RGB(241, 245, 252) : RGB(20, 34, 52));
+    SetBkColor((HDC)w, p->dark ? RGB(27, 44, 67) : RGB(228, 235, 243));
     SetDCBrushColor((HDC)w, GetBkColor((HDC)w));
     return (LRESULT)GetStockObject(DC_BRUSH);
   case WM_COMMAND:
@@ -645,10 +719,16 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     p->hide();
     return 0;
   case WM_DPICHANGED:
-    p->dpi = HIWORD(w);
-    if (IsWindowVisible(h))
-      p->show();
+  case WM_DISPLAYCHANGE: {
+    if (!p->placing && IsWindowVisible(h) && p->search) {
+      RECT r{};
+      GetWindowRect(h, &r);
+      if (m == WM_DPICHANGED && l)
+        r = *reinterpret_cast<const RECT *>(l);
+      p->position({r.left, r.top}, m == WM_DPICHANGED ? HIWORD(w) : GetDpiForWindow(h), false);
+    }
     return 0;
+  }
   }
   return DefWindowProc(h, m, w, l);
 }
@@ -662,7 +742,7 @@ void Panel::create() {
   c.hCursor = LoadCursor(nullptr, IDC_ARROW);
   RegisterClass(&c);
   CreateWindowEx(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, c.lpszClassName,
-                 L"Clipvionyx", WS_POPUP | WS_CLIPCHILDREN, 0, 0, width, height,
+                 L"Clipvionyx", WS_POPUP | WS_CLIPCHILDREN, 0, 0, grid.width, grid.height,
                  nullptr, nullptr, c.hInstance, this);
   dpi = GetDpiForWindow(hwnd);
   search =
@@ -683,19 +763,40 @@ void Panel::create() {
 void Panel::show() {
   POINT pt{};
   GetCursorPos(&pt);
+  const auto requested = GetDpiForWindow(hwnd);
+  position(pt, requested, true);
+  // Moving the tool window to the cursor's screen can synchronously change
+  // its DPI while SetWindowPos runs. Recompute once without reactivating it.
+  const auto actual = GetDpiForWindow(hwnd);
+  if (actual != requested)
+    position(pt, actual, false);
+  SetForegroundWindow(hwnd);
+  SetFocus(hwnd);
+}
+void Panel::position(POINT pt, int requestedDpi, bool reveal) {
+  if (placing)
+    return;
   MONITORINFO mi{sizeof(mi)};
-  GetMonitorInfo(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
+  if (!GetMonitorInfo(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi))
+    return;
+  placing = true;
   auto r = mi.rcWork;
-  dpi = std::min({int(GetDpiForWindow(hwnd)),
-                  int((r.right - r.left) * 96 / width),
-                  int((r.bottom - r.top) * 96 / height)});
+  dpi = std::min({requestedDpi,
+                  int((r.right - r.left) * 96 / 524),
+                  int((r.bottom - r.top) * 96 / 484)});
   dpi = std::max(48, dpi);
   auto px = [this](int n) { return MulDiv(n, dpi, 96); };
-  int w = px(width), h = px(height);
+  grid = ui::Layout::fit((r.right - r.left) * 96 / dpi,
+                         (r.bottom - r.top) * 96 / dpi);
+  invalidateTargets();
+  int w = px(grid.width), h = px(grid.height);
+  if (!rows.empty() && !page && !detail)
+    select(index);
   SetWindowPos(
       hwnd, HWND_TOPMOST, std::max(r.left, std::min(pt.x, r.right - w)),
-      std::max(r.top, std::min(pt.y, r.bottom - h)), w, h, SWP_SHOWWINDOW);
-  MoveWindow(search, px(29), px(106), px(423), px(22), TRUE);
+      std::max(r.top, std::min(pt.y, r.bottom - h)), w, h,
+      reveal ? SWP_SHOWWINDOW : SWP_NOACTIVATE | SWP_NOZORDER);
+  MoveWindow(search, px(29), px(106), px(grid.width - 164), px(22), TRUE);
   auto old = (HFONT)SendMessage(search, WM_GETFONT, 0, 0);
   auto font = CreateFont(-px(15), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
                          0, 0, L"Yu Gothic UI");
@@ -705,8 +806,7 @@ void Panel::show() {
   layout();
   if (old)
     DeleteObject(old);
-  SetForegroundWindow(hwnd);
-  SetFocus(hwnd);
+  placing = false;
 }
 void Panel::notify(std::wstring text) {
   if (!notices)
@@ -728,15 +828,8 @@ void Panel::layout() {
   ShowWindow(search, page ? SW_HIDE : SW_SHOWNA);
   for (int i = 0; i < 3; i++) {
     bool show = page == 2 || (i == 2 && page >= 3 && page != 6);
-    int x = i == 1 ? 324 : 24, y = i < 2 ? 130 : page == 2 ? 180 : 111;
-    MoveWindow(fields[i], px(x), px(y),
-               px(i == 0   ? 278
-                  : i == 1 ? 175
-                           : 475),
-               px(i < 2       ? 26
-                  : page == 2 ? 270
-                              : 339),
-               TRUE);
+    const auto box = grid.field(page, i);
+    MoveWindow(fields[i], px(box.x), px(box.y), px(box.w), px(box.h), TRUE);
     ShowWindow(fields[i], show ? SW_SHOWNA : SW_HIDE);
   }
   refresh();
@@ -767,7 +860,7 @@ void Panel::action(int id) {
     float z = zoom ? zoom : 1;
     if (!zoom && !rows.empty() && rows[index].image) {
       auto im = rows[index].image;
-      z = std::min(484.f / im->width, 300.f / im->height) * dpi / 96.f;
+      z = std::min(float(grid.width - 40) / im->width, float(grid.bar() - 165) / im->height) * dpi / 96.f;
     }
     zoom = id == 60   ? std::max(.05f, z / 1.35f)
            : id == 61 ? std::min(12.f, z * 1.35f)
@@ -812,7 +905,8 @@ int Panel::run() {
           continue;
         }
         if (msg.wParam == VK_RETURN && GetKeyState(VK_CONTROL) < 0) {
-          action(91);
+          if (GetKeyState(VK_SHIFT) >= 0 && !(msg.lParam & (1L << 30)))
+            action(91);
           continue;
         }
         if (msg.wParam == VK_TAB) {

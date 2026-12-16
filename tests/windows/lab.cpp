@@ -19,7 +19,7 @@ static Image sample() {
 }
 static bool draw(Panel &p, int dpi) {
   p.dpi = dpi;
-  int w = MulDiv(width, dpi, 96), h = MulDiv(height, dpi, 96);
+  int w = MulDiv(p.grid.width, dpi, 96), h = MulDiv(p.grid.height, dpi, 96);
   HDC dc = CreateCompatibleDC(nullptr);
   BITMAPINFO bi{};
   bi.bmiHeader = {40, w, -h, 1, 32};
@@ -107,6 +107,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
       p.dark = d == 120 || d == 192;
       if (!draw(p, d))
         return 3;
+      if (p.hit(350, 67) != policy::Hit{policy::Area::button, 50} ||
+          p.hit(14, 145).area != policy::Area::outside)
+        return 21;
     }
     p.select(35);
     if (p.first != 27 || p.hit(33, 447) != policy::Hit{policy::Area::row, 35})
@@ -123,6 +126,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
       return 8;
     if (p.index != 1)
       return 5;
+    p.tab = 1;
+    p.reload();
+    p.detail = true;
+    int unintended = 0;
+    auto oldActivate = p.activate;
+    p.activate = [&](int) { ++unintended; };
+    p.key('2');
+    p.key(VK_DELETE);
+    p.activate = oldActivate;
+    if (unintended)
+      return 23;
+    if (p.index || !p.detail)
+      return 22;
+    p.detail = false;
+    p.tab = 3;
     p.create();
     if (!p.hwnd || !p.search)
       return 9;

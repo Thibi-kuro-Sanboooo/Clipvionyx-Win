@@ -129,6 +129,9 @@ struct Intent {
     return hit.area != Area::outside && *this == next;
   }
 };
+inline bool queueShortcut(int tab, int page, bool detail, bool temporary) {
+  return tab == 0 && page == 0 && !detail && !temporary;
+}
 inline int directKey(int key, bool ctrl, bool detail, int count) {
   if (ctrl || detail)
     return -1;

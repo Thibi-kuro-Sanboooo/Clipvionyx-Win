@@ -1,4 +1,8 @@
 #include <chrono>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "../../src/windows/layout.hpp"
 #include <clipvionyx/core/store.hpp>
 #include <cstdio>
 #include <filesystem>
@@ -139,7 +143,9 @@ int wmain(int argc, wchar_t **argv) {
       return 19;
     if (pass) {
       int view = 0;
-      auto click = [&](int x, int y) {
+      using clipvionyx::ui::Box;
+      using clipvionyx::ui::Layout;
+      auto click = [&](Box (*target)(const Layout &)) {
         RECT r{};
         GetClientRect(h, &r);
         HDC dc = CreateCompatibleDC(nullptr);
@@ -165,7 +171,16 @@ int wmain(int argc, wchar_t **argv) {
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
-        auto dpi = MulDiv(r.right, 96, 524);
+        MONITORINFO mi{sizeof(mi)};
+        GetMonitorInfo(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+        auto area = mi.rcWork;
+        int dpi = std::max(48, std::min({int(GetDpiForWindow(h)),
+                            int((area.right - area.left) * 96 / 524),
+                            int((area.bottom - area.top) * 96 / 484)}));
+        auto g = Layout::fit((area.right - area.left) * 96 / dpi,
+                             (area.bottom - area.top) * 96 / dpi);
+        const auto box = target(g);
+        const int x = box.x + box.w / 2, y = box.y + box.h / 2;
         SendMessage(h, WM_LBUTTONDOWN, MK_LBUTTON,
                     MAKELPARAM(MulDiv(x, dpi, 96), MulDiv(y, dpi, 96)));
         SendMessage(h, WM_LBUTTONUP, 0,
@@ -173,13 +188,13 @@ int wmain(int argc, wchar_t **argv) {
         Sleep(300);
       };
       Sleep(400);
-      click(364, 65);
-      click(84, 114);
+      click([](const Layout &g) { return g.settings(); });
+      click([](const Layout &g) { return g.option(0); });
       if (!fs::exists(loc / L"preferences.txt"))
         return 25;
-      click(442, 68);
-      click(450, 64);
-      click(242, 489);
+      click([](const Layout &g) { return Box{g.width - 130, 54, 112, 31}; });
+      click([](const Layout &g) { return g.tab(3); });
+      click([](const Layout &g) { return g.action(2,5,0); });
       std::vector<HWND> inputs;
       for (HWND it = GetWindow(h, GW_CHILD); it;
            it = GetWindow(it, GW_HWNDNEXT))
@@ -192,12 +207,12 @@ int wmain(int argc, wchar_t **argv) {
                     (LPARAM)(j == 0   ? L"タイトル"
                              : j == 1 ? L"業務"
                                       : L"本文"));
-      click(72, 490);
+      click([](const Layout &g) { return g.action(0,4,0); });
       if (!awaitRows(loc, 1, "SELECT count(*) FROM snippets"))
         return 27;
-      click(340, 490);
-      click(440, 69);
-      click(456, 489);
+      click([](const Layout &g) { return g.action(3,5,0); });
+      click([](const Layout &g) { return Box{g.width - 130, 54, 112, 31}; });
+      click([](const Layout &g) { return g.action(4,5,0); });
       if (!awaitRows(loc, 0, "SELECT count(*) FROM snippets"))
         return 28;
       for (int i = 0; i < 3; i++) {

@@ -1,0 +1,69 @@
+#include "../../src/windows/layout.hpp"
+#include <array>
+#include <iostream>
+
+using namespace clipvionyx::ui;
+constexpr bool separate(Box a, Box b) {
+  return a.x+a.w <= b.x || b.x+b.w <= a.x ||
+         a.y+a.h <= b.y || b.y+b.h <= a.y;
+}
+bool validate(Layout g, int step) {
+  auto inside = [&](Box b) {
+    return b.x >= 0 && b.y >= 0 && b.w > 0 && b.h > 0 &&
+           b.x+b.w <= g.width && b.y+b.h <= g.height;
+  };
+  if (!separate(g.monitor(), g.close()) || !inside(g.settings()))
+    return false;
+  for (int i=0; i<4; ++i) {
+    if (!inside(g.tab(i)) || !separate(g.settings(), g.tab(i)))
+      return false;
+    if (i && !separate(g.tab(i), g.tab(i-1)))
+      return false;
+  }
+  if (g.lines(step) < 5 || !inside(g.row(0,step)))
+    return false;
+  auto tail = g.row(g.lines(step)-1,step);
+  if (tail.y+tail.h > g.bar()-4)
+    return false;
+  for (int i=0; i<14; ++i) {
+    auto b = g.option(i);
+    if (!inside(b) || b.h < 45 || b.y+b.h > g.height-35)
+      return false;
+    for (int j=0; j<i; ++j)
+      if (!separate(b, g.option(j))) return false;
+  }
+  for (int count=2; count<=5; ++count)
+    for (int i=0; i<count; ++i)
+      for (int tier=0; tier<=1; ++tier) {
+        auto b = g.action(i,count,tier);
+        if (!inside(b) || b.w < 90 || b.y+b.h > g.height-35 ||
+            (i && !separate(b, g.action(i-1,count,tier))))
+          return false;
+      }
+  for (int page : {2,3,4,5,7,8,9}) {
+    auto b = g.field(page,2);
+    if (!inside(b) || b.y+b.h > g.bar() - 12 || b.h < 165)
+      return false;
+    if (page == 2 && (!separate(g.field(page,0),g.field(page,1)) ||
+                      !separate(g.field(page,0),b)))
+      return false;
+  }
+  return true;
+}
+int main() {
+  int cases = 0;
+  for (int dpi : {96,120,144,192})
+    for (int w : {800,1024,1280,1366,1920,2560,3840})
+      for (int h : {600,720,768,900,1080,1440,2160})
+        for (int step=32; step<=44; ++step) {
+          int fit = std::min({dpi, w * 96 / 524, h * 96 / 484});
+          auto g = Layout::fit(w * 96 / fit, h * 96 / fit);
+          if (!validate(g, step) || g.width * fit > w * 96 ||
+              g.height * fit > h * 96) {
+            std::cerr << w << 'x' << h << " dpi=" << dpi << " row=" << step << '\n';
+            return 1;
+          }
+          ++cases;
+        }
+  std::cout << cases << " layout combinations verified (geometry only)\n";
+}

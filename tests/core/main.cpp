@@ -474,6 +474,11 @@ void policySuite(const std::string &dir) {
     if (field == 4) now.revision++;
     CHECK(!open.matches(now));
   }
+  CHECK(queueShortcut(0, 0, false, false));
+  CHECK(!queueShortcut(0, 1, false, false));
+  CHECK(!queueShortcut(0, 0, true, false));
+  CHECK(!queueShortcut(0, 0, false, true));
+  for (int tab : {1, 2, 3}) CHECK(!queueShortcut(tab, 0, false, false));
   CHECK(!validPreview(2, 1) && !validPreview(0, 0) && validPreview(-5, -5));
   const std::string keys = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   for (int i = 0; i < 36; ++i) {
