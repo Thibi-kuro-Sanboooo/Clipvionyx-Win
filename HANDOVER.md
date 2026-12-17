@@ -1,5 +1,6 @@
 # HANDOVER — Clipvionyx-Win
 ## v0.7.0 Preview（2026-12-17）
+- [検証・配布記録](docs/VERIFICATION-0.7.0.md)：対応ソース 6aed7f7bb3d67535348a32d49818795cbd695f93。BuildKit 3,294,874 bytes、SHA-256 277340a72c7b7e47b4b8799d48b5f89680e75ab3b3751a209231c3cbd0de02c7。新規展開後 Linux 15/15、MinGW 構文検査10単位。Windows 実機受入は未確認。
 - 作業枝 dots/clip-r5-20261217。前回配布ソース fbb01e475893f22163e3143001c7c404b0e11e08、その文書追記 b5e9ab7a2801b0c8129746a9dc7457b8b3828fd8 を基準に継承。管理枝の 7224310586f39b50f1264dba04d4a2c169075ebd は0.5.0追補。連結・差分は既存機能で、重複実装しない。
 - 新規画像だけの任意 OCR、画像検索の抜粋、登録競合に備えた呼び出しキー変更を実装。[機能別の状態](docs/STATUS.md)、[設計意図](docs/DESIGN-INTENT.md)、[比較](docs/PACO-REVIEW-0.7.0.md)、[実機受入](docs/TEST-PLAN.md)を参照。
 - 実機確認用 BuildKit 候補。旧版・利用者の実履歴・追加翻訳モデルは不要。Windows 実ビルド、OCR、負荷・実画面は未確認。次は隔離環境の受入、画像定型の整理と日付検索の設計。一般翻訳エンジンや配布方法は変更しない。
