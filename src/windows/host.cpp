@@ -1,5 +1,6 @@
 #include "worker.hpp"
 #include "tools.hpp"
+#include "local_translation.hpp"
 #include <sstream>
 #include <algorithm>
 #include <array>
@@ -694,7 +695,7 @@ int start() {
   auto &p = app.p;
   p.create();
   auto h = p.hwnd;
-  if (!h || !p.search || !p.fields[0] || !p.fields[1] || !p.fields[2] || !p.fields[3] || !SetWindowSubclass(h, events, 1, (DWORD_PTR)&app))
+  if (!h || !p.search || !p.fields[0] || !p.fields[1] || !p.fields[2] || !p.fields[3] || !p.fields[4] || !SetWindowSubclass(h, events, 1, (DWORD_PTR)&app))
     return 6;
   app.worker.start(h, std::move(std::get<1>(opened)));
   p.remember = [&] { app.saved[p.tab] = p.rows[p.index].id; };

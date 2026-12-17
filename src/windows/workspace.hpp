@@ -14,7 +14,7 @@ namespace clipvionyx::ui {
 // Advancing the page cancels delivery and indexing, not the OS OCR thread.
 struct Workspace {
   std::uint64_t epoch{};
-  static constexpr int reading = 10, result = 11, canvas = 12, resize = 13, jpeg = 14;
+  static constexpr int reading = 10, result = 11, canvas = 12, resize = 13, jpeg = 14, retention = 15;
   void leave() noexcept { ++epoch; }
   bool accepts(std::uint64_t ticket, int page, bool shown, bool closing) const {
     return ticket == epoch && page == reading && shown && !closing;
@@ -54,6 +54,18 @@ struct Drag {
             1+std::abs(start.x-end.x), 1+std::abs(start.y-end.y)};
   }
 };
+// Zero is a deliberate "no limit", never a parse-failure fallback.
+inline std::optional<std::uint64_t> retentionValue(std::wstring_view s) {
+  if (s.empty() || s.size()>19) return {};
+  std::uint64_t n=0;
+  for (auto c : s) {
+    if (c<L'0' || c>L'9') return {};
+    const auto digit=std::uint64_t(c-L'0');
+    if (n > (std::uint64_t(INT64_MAX)-digit)/10) return {};
+    n = 10*n + digit;
+  }
+  return n;
+}
 inline std::optional<int> number(std::wstring_view s, int maxValue) {
   if (s.empty()) return {};
   int n = 0;

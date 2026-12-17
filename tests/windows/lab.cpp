@@ -171,6 +171,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
       if (!p.batch.active() || p.batch.confirm || p.batch.ids.size()!=36) return 29;
       p.key(VK_ESCAPE);
       if (p.batch.active()) return 30;
+      // A reversed range must never leave the first forward span marked.
+      p.rangeGesture=ui::RangeGesture{p.batch,p.rows[2].id};
+      p.rangeTo(8);
+      if (p.batch.ids.size()!=7) return 31;
+      p.rangeTo(0);
+      if (p.batch.ids.size()!=3 || !p.batch.has(p.rows[0].id)) return 32;
+      p.cancelRange();
+      if (p.batch.active()) return 33;
     }
     p.tab=1;
     p.reload();

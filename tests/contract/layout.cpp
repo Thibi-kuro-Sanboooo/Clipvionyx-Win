@@ -48,6 +48,11 @@ bool validate(Layout g, int step) {
                       !separate(g.field(page,0),b)))
       return false;
   }
+  for(int i=0;i<5;++i) {
+    auto box=g.field(Workspace::retention,i);
+    if(!inside(box) || box.y<125 || box.y+box.h+5>=g.bar() ||
+       (i && box.y-g.field(Workspace::retention,i-1).y<36)) return false;
+  }
   const auto canvas = g.canvas();
   if (!inside(canvas) || canvas.h < 200 || canvas.y < 140 ||
       !separate(canvas,g.action(0,4,0))) return false;
@@ -87,6 +92,10 @@ int main() {
   if (!u.original || u.original->id != 0 || u.frames.size()!=16) return 6;
   for (int i=21; i>=6; --i) if (u.pop()->id != i) return 7;
   if (u.pop()->id != 0 || u.pop()) return 8;
+  if (retentionValue(L"0")!=0 || retentionValue(L"2500000000")!=2500000000ULL ||
+      retentionValue(L"9223372036854775807")!=INT64_MAX || retentionValue(L"9223372036854775808") ||
+      retentionValue(L"") || retentionValue(L"-1") || retentionValue(L"5x") ||
+      retentionValue(L"5\\n")) return 9;
   int cases = 0;
   for (int dpi : {96,120,144,192})
     for (int w : {800,1024,1280,1366,1920,2560,3840})

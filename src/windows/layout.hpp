@@ -39,6 +39,8 @@ struct Layout {
   }
   constexpr Box canvas() const { return {22, 144, width - 44, bar() - 158}; }
   constexpr Box field(int page, int i) const {
+    if (page == 15)
+      return {width/2-8, 132+i*std::min(56,(bar()-129)/5),width-width/2-22,24};
     if (page == 13 || page == 14)
       return {24 + i * ((width-32)/2), 147, (width-32)/2-24, 24};
     if (page == 11) {

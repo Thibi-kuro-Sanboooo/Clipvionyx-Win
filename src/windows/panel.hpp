@@ -41,7 +41,7 @@ struct Panel {
   bool pan = false;
   float zoom = 0, offsetX = 0, offsetY = 0;
   ui::Workspace workspace;
-  std::wstring ocrOrigin;
+  std::wstring ocrOrigin, translationStatus;
   bool editorMenu = false, copyKeys = false;
   std::shared_ptr<Image> canvasPreview;
   int pixelsX{}, pixelsY{}, brush{};
@@ -50,7 +50,7 @@ struct Panel {
   ui::Projection projection() const {
     return ui::Projection::fit(grid.canvas(), pixelsX, pixelsY);
   }
-  HWND fields[4]{};
+  HWND fields[5]{};
   struct Button {
     int x, y, w, id;
     std::wstring title;

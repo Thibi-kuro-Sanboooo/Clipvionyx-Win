@@ -332,7 +332,7 @@ void menu(int kind) {
         {L"キュー解除", L"待機中の本文を破棄"},
         {L"次の36件", L"過去の履歴"},
         {L"前の36件", L"新しい履歴"},
-        {L"複数選択", L"テキスト履歴を選択する"},
+        {L"英語の範囲 OCR", L"端末内の簡易訳・対応表現のみ"},
         {L"監視の一時停止・再開", paused ? L"停止中" : L"監視中"},
         {L"設定", L"表示・保存・プライバシー"},
         {L"アプリを終了", L"保存後に閉じる"}};
@@ -395,10 +395,11 @@ void copyText(std::wstring text, bool paste) {
   }
   p.notify(paste ? L"貼付先を確認できず、コピーのみ完了" : L"コピーしました");
 }
-void ocr(std::shared_ptr<Image> image, Id id) {
+void ocr(std::shared_ptr<Image> image, Id id, bool preferEnglish = false) {
+  const bool useEnglish = preferEnglish || english;
   if (!image)
     return;
-  if (!ocrAvailable(english)) {
+  if (!ocrAvailable(useEnglish)) {
     p.notify(L"選択した言語の Windows OCR が利用できません");
     return;
   }
@@ -407,7 +408,7 @@ void ocr(std::shared_ptr<Image> image, Id id) {
   const auto ticket = p.workspace.epoch + 1;
   const bool indexOriginal = !temporary && id > 0 && id == activePicture &&
                              image == working && !edited;
-  if (!worker.background(p.hwnd, [this, image, id, en = english, ticket, indexOriginal] {
+  if (!worker.background(p.hwnd, [this, image, id, en = useEnglish, ticket, indexOriginal] {
         std::wstring result;
         bool failed = false;
         try {
@@ -415,7 +416,13 @@ void ocr(std::shared_ptr<Image> image, Id id) {
         } catch (...) {
           failed = true;
         }
-        return [this, result = std::move(result), id, ticket, indexOriginal, failed] {
+        // Only recognized text enters this small local engine. An optional
+        // translation failure cannot invalidate successful OCR.
+        local::Result translated;
+        try { translated=local::translate(result); }
+        catch (...) { translated={}; }
+        return [this, result = std::move(result), translated=std::move(translated),
+                id, ticket, indexOriginal, failed] {
           if (!p.workspace.accepts(ticket, p.page, IsWindowVisible(p.hwnd) != FALSE, closing))
             return;
           if (failed || result.empty()) {
@@ -425,6 +432,16 @@ void ocr(std::shared_ptr<Image> image, Id id) {
             return;
           }
           p.form(ui::Workspace::result, L"OCR 完了  /  原文と訳文", result);
+          p.translationStatus = translated.tooLong ? L"長文のため簡易訳なし  /  手入力・貼付可" :
+              !translated.translated ? L"辞書に該当なし  /  手入力・貼付可" :
+              translated.unknown ? L"英→日 端末内の簡易訳  /  未対応の文は原文のまま" :
+                                   L"英→日 端末内の簡易訳  /  内容を確認・編集できます";
+          if (!translated.text.empty()) {
+            if (!SetWindowText(p.fields[3],translated.text.c_str()))
+              p.translationStatus=L"訳文を表示できません  /  手入力・貼付可";
+            SendMessage(p.fields[3], EM_EMPTYUNDOBUFFER, 0, 0);
+          }
+          p.refresh();
           if (indexOriginal && !temporary && id == p.selected() && id == activePicture &&
               !worker.submit([this, id, text = utf8(result)](Store &db) {
                 auto r = db.annotate(id, text);
@@ -439,7 +456,7 @@ void ocr(std::shared_ptr<Image> image, Id id) {
     p.notify(L"別の処理が進行中です");
     return;
   }
-  p.form(ui::Workspace::reading, english ? L"文字認識  /  英語" : L"文字認識  /  日本語");
+  p.form(ui::Workspace::reading, useEnglish ? L"文字認識  /  英語" : L"文字認識  /  日本語");
 }
 void combine(bool enqueue) {
   if (temporary || p.tab != 0 || p.batch.ids.empty()) {
@@ -510,6 +527,7 @@ void turnPage(bool next) {
 Limits pendingLimits;
 void option(int i) {
   if (toolPage == 9) {
+    if (i>1) return;
     menu(0);
     if (i == 1) {
       auto l = pendingLimits;
@@ -607,11 +625,9 @@ void option(int i) {
       p.notices = !p.notices;
       break;
     case 6: {
-      std::wostringstream out;
-      out << limits.texts << L" " << limits.images << L" " << limits.files
-          << L" " << limits.image_bytes << L" " << limits.age_days;
-      editOption = 1;
-      p.form(5, L"文・画像・ファイル件数・画像B・日数", out.str());
+      p.form(ui::Workspace::retention,L"保存上限と保持期間");
+      const std::uint64_t v[]={limits.texts,limits.images,limits.files,limits.image_bytes,limits.age_days};
+      for (int j=0;j<5;++j) SetWindowText(p.fields[j],std::to_wstring(v[j]).c_str());
       return;
     }
     case 7: {
@@ -667,12 +683,17 @@ void option(int i) {
     return;
   }
   if (toolPage == 1) {
-    if (i < 2) {
+    if (i < 2 || i == 10) {
+      if (i == 10 && !ocrAvailable(true)) {
+        p.heading=L"英語の Windows OCR が必要です";
+        p.refresh();
+        return;
+      }
       auto im = region(p.hwnd, i == 1);
       if (!im)
         return;
-      if (!i)
-        ocr(std::make_shared<Image>(std::move(*im)), 0);
+      if (i != 1)
+        ocr(std::make_shared<Image>(std::move(*im)), 0, i==10);
       else {
         auto b = im->bytes.data() + 40;
         p.form(4, L"取得した色",
@@ -688,7 +709,7 @@ void option(int i) {
       savePrefs();
       menu(1);
     }
-    if (i == 5 || i == 10) {
+    if (i == 5) {
       if (temporary) { p.notify(L"保存済みのテキスト履歴のみ利用できます"); return; }
       p.tab=0;
       returnList();
@@ -869,6 +890,31 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if (p.page==ui::Workspace::retention && id==90) { menu(0); return; }
+  if (p.page==ui::Workspace::retention && id==91) {
+    std::uint64_t values[5]{};
+    for (int j=0;j<5;++j) {
+      const auto parsed=ui::retentionValue(p.field(j));
+      if (!parsed) {
+        p.heading=L"半角数字のみ入力してください";
+        p.refresh();
+        SetFocus(p.fields[j]);
+        return;
+      }
+      values[j]=*parsed;
+    }
+    pendingLimits={values[0],values[1],values[2],values[3],values[4]};
+    toolPage=9;
+    p.options={{L"キャンセル",L"現在の上限を保持"},
+               {L"上限を適用",L"超過分をすぐに削除します"}};
+    const wchar_t *names[]={L"テキスト（件）",L"画像（件）",L"ファイル（件）",
+                            L"画像の総容量（バイト）",L"保持期間（日）"};
+    for (int i=0;i<5;++i)
+      p.options.emplace_back(names[i],values[i] ? std::to_wstring(values[i]) : L"無制限");
+    p.form(6,L"保存上限の変更  /  元に戻せません");
+    return;
+  }
+  if (id == 90 && p.page==8) sourceTemplate.clear();
   if (id == 90 && !p.ocrOrigin.empty()) {
     sourceTemplate.clear();
     p.form(ui::Workspace::result, L"OCR 完了  /  原文と訳文", p.ocrOrigin);
@@ -1100,20 +1146,26 @@ void command(int id) {
       return;
     }
     if (id == 94) {
-      sourceTemplate = body;
       std::wstring keys;
+      std::map<std::wstring,bool> seen;
       size_t pos = 0;
       while ((pos = body.find(L"{{", pos)) != body.npos) {
         auto end = body.find(L"}}", pos + 2);
         if (end == body.npos)
           break;
-        keys += body.substr(pos + 2, end - pos - 2) + L"=\r\n";
+        const auto key=body.substr(pos + 2,end-pos-2);
+        if (key.empty() || key.find_first_of(L"=\r\n{}")!=key.npos) {
+          p.notify(L"変数名に =・改行・波括弧は使えません");
+          return;
+        }
+        if (seen.emplace(key,true).second) keys+=key+L"=\r\n";
         pos = end + 2;
       }
       if (keys.empty()) {
         p.notify(L"本文に {{名前}} の形式で挿入してください");
         return;
       }
+      sourceTemplate=body;
       p.form(8, L"各行の = の右に値を入力", keys);
       return;
     }
@@ -1153,8 +1205,13 @@ void command(int id) {
         if (eq != line.npos)
           values[utf8(line.substr(0, eq))] = utf8(line.substr(eq + 1));
       }
-      p.form(4, L"展開結果",
-             wide(std::get<1>(detail::expand(utf8(sourceTemplate), values))));
+      auto result=detail::expand(utf8(sourceTemplate), values);
+      if (!result.index()) {
+        p.notify(L"変数名・入力漏れ・展開後のサイズを確認してください");
+        return;
+      }
+      sourceTemplate.clear();
+      p.form(4,L"展開結果",wide(std::get<1>(result)));
       return;
     }
     if (p.page == 7 && working) {
@@ -1191,19 +1248,6 @@ void command(int id) {
         excluded = names;
         resetCapture();
         menu(0);
-      } else {
-        Limits l;
-        std::wistringstream in(body);
-        detail::require(bool(in >> l.texts >> l.images >> l.files >>
-                             l.image_bytes >> l.age_days) &&
-                        body.find(L"-") == body.npos);
-        in >> std::ws;
-        detail::require(in.eof());
-        pendingLimits = l;
-        toolPage = 9;
-        p.options = {{L"キャンセル", L"現在の上限を保持"},
-                     {L"上限を適用", L"対象外の履歴は即時削除"}};
-        p.form(6, L"保存上限の変更  /  元に戻せません");
       }
       return;
     }

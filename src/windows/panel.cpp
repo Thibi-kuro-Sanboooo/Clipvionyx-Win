@@ -299,10 +299,25 @@ bool Panel::render(HDC dc, int w, int h) {
       label(L"文字を認識中…", 34, 122, W - 68, 30, 18, active, true);
       label(L"Windows OCR を使用中です。戻ると結果を破棄します。",
             34, 157, W - 68, 30, 14, dim);
+    } else if (page == ui::Workspace::retention) {
+      label(L"0 は無制限  /  上限を超えた古い履歴は適用時に削除されます",
+            18,92,W-36,25,13,colors.warn,true);
+      constexpr const wchar_t *names[]={L"テキスト履歴  /  件", L"画像履歴  /  件",
+             L"ファイルの操作記録  /  件", L"画像の総容量  /  バイト", L"保持期間  /  日"};
+      for (int i=0;i<5;++i) {
+        const auto b=grid.field(page,i);
+        label(names[i],20,b.y-3,b.x-36,30,14,fg,true);
+        block(b.x-9,b.y-5,b.w+18,b.h+10,soft);
+        if (GetFocus()==fields[i]) block(b.x,b.y+b.h+3,b.w,2,active,1);
+      }
+      auto b=grid.action(0,2,0);
+      button(b.x,b.y,b.w,90,L"キャンセル");
+      b=grid.action(1,2,0);
+      button(b.x,b.y,b.w,91,L"変更内容を確認",true);
     } else if (page == ui::Workspace::result) {
       for (int i : {2,3}) {
         auto b = grid.field(page, i);
-        label(i == 2 ? L"原文  /  読み取り専用" : L"訳文を入力・貼付  /  自動翻訳・外部送信なし",
+        label(i == 2 ? L"原文  /  読み取り専用" : translationStatus,
               20, b.y - 31, W - 40, 23, 13, dim, true);
         block(16, b.y - 5, grid.content(), b.h + 10, soft);
         if (GetFocus() == fields[i])
@@ -657,6 +672,10 @@ bool Panel::key(int k) {
     return true;
   }
   if (page) {
+    if (k == VK_TAB && page == ui::Workspace::retention) {
+      SetFocus(fields[GetKeyState(VK_SHIFT)<0 ? 4 : 0]);
+      return true;
+    }
     if (k == VK_TAB && (page == ui::Workspace::resize || page == ui::Workspace::jpeg)) {
       SetFocus(fields[GetKeyState(VK_SHIFT)<0 && page == ui::Workspace::resize ? 1 : 0]);
       return true;
@@ -821,8 +840,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     p->pressed = {x, y};
     p->pan = !p->page && p->detail && p->tab == 1 && y >= MulDiv(145, p->dpi, 96) &&
              y < MulDiv(p->grid.bar() - 15, p->dpi, 96);
-    if (p->pan || hit.area == Area::row)
+    if (p->pan || hit.area == Area::row) {
       SetCapture(h);
+      if (GetCapture()!=h) {
+        p->cancelRange();
+        p->pan=false;
+        p->press.reset();
+      }
+    }
     return 0;
   }
   case WM_CANCELMODE:
@@ -1038,11 +1063,11 @@ void Panel::create() {
   search =
       CreateWindowEx(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0,
                      0, 1, 1, hwnd, nullptr, c.hInstance, nullptr);
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 5; ++i) {
     fields[i] = CreateWindowEx(
         0, L"EDIT", L"",
         WS_CHILD | WS_TABSTOP |
-            (i >= 2 ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+            (i == 2 || i == 3 ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
                     : ES_AUTOHSCROLL),
         0, 0, 1, 1, hwnd, nullptr, c.hInstance, nullptr);
     SendMessage(fields[i], EM_SETLIMITTEXT, i >= 2 ? 16777216 : 300, 0);
@@ -1116,9 +1141,9 @@ void Panel::layout() {
     return;
   auto px = [this](int n) { return MulDiv(n, dpi, 96); };
   ShowWindow(search, page ? SW_HIDE : SW_SHOWNA);
-  for (int i = 0; i < 4; i++) {
-    bool show = (page == 2 && i < 3) || (i == 2 && page >= 3 && page <= 9 && page != 6)
-                || (page == ui::Workspace::result && i >= 2)
+  for (int i = 0; i < 5; i++) {
+    bool show = page == ui::Workspace::retention || (page == 2 && i < 3) || (i == 2 && page >= 3 && page <= 9 && page != 6)
+                || (page == ui::Workspace::result && (i == 2 || i == 3))
                 || (page == ui::Workspace::resize && i < 2)
                 || (page == ui::Workspace::jpeg && i == 0);
     const auto box = grid.field(page, i);
@@ -1153,13 +1178,16 @@ void Panel::form(int n, std::wstring title, std::wstring body,
   SetWindowText(fields[1], group.c_str());
   SendMessage(fields[2], EM_SETREADONLY, n == ui::Workspace::result, 0);
   SetWindowText(fields[2], body.c_str());
-  if (!keepDraft)
+  if (!keepDraft) {
+    translationStatus.clear();
     SetWindowText(fields[3], L"");
+  }
+  SetWindowText(fields[4],L"");
   for (auto f : fields)
     if (f != fields[3] || !keepDraft)
       SendMessage(f, EM_EMPTYUNDOBUFFER, 0, 0);
   layout();
-  SetFocus(n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
+  SetFocus(n == ui::Workspace::retention || n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
            (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result ? fields[2] : hwnd);
 }
 void Panel::action(int id) {
@@ -1199,6 +1227,7 @@ void Panel::action(int id) {
     }
   }
   if (!page && !detail && tab == 0 && id == 57 && !batch.active()) {
+    if (ephemeral) { notify(L"一時履歴はまとめられません"); return; }
     action(56);
     notify(L"まとめたいテキストを選んでください");
     return;
@@ -1259,6 +1288,10 @@ int Panel::run() {
           action(90);
           continue;
         }
+        if (page == ui::Workspace::retention && msg.wParam==VK_RETURN) {
+          if (!(msg.lParam & (1L<<30))) action(91);
+          continue;
+        }
         if (msg.wParam == VK_RETURN && GetKeyState(VK_CONTROL) < 0) {
           if (GetKeyState(VK_SHIFT) >= 0 && !(msg.lParam & (1L << 30)))
             action(page == ui::Workspace::result ? (msg.hwnd == fields[3] ? 111 : 110) : 91);
@@ -1266,7 +1299,7 @@ int Panel::run() {
         }
         if (msg.wParam == VK_TAB) {
           const int first = (page == ui::Workspace::result || (page != 2 && page < 10)) ? 2 : 0;
-          const int last = page == ui::Workspace::result ? 3 :
+          const int last = page == ui::Workspace::retention ? 4 : page == ui::Workspace::result ? 3 :
                            page == ui::Workspace::jpeg ? 0 : page == ui::Workspace::resize ? 1 : 2;
           const int direction = GetKeyState(VK_SHIFT)<0 ? -1 : 1;
           for (int i = first; i <= last; ++i) {
