@@ -37,6 +37,10 @@ struct Layout {
     const int pitch = (width - 26) / count;
     return {16 + index * pitch, bar() + tier * 39, pitch - 6, 31};
   }
+  constexpr Box calendarDay(int slot) const {
+    const int pitch=content()/7;
+    return {16+(slot%7)*pitch,150+(slot/7)*35,pitch-4,31};
+  }
   constexpr Box canvas() const { return {22, 144, width - 44, bar() - 158}; }
   constexpr Box field(int page, int i) const {
     if (page == 18) return {32,155,width-64,26};

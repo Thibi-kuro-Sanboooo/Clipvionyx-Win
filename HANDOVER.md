@@ -1,4 +1,7 @@
 # HANDOVER — Clipvionyx-Win
+## v0.8.0 Preview / 第6回
+管理指示 a86b856371ff671bc61a9fffbc1925409f1598ca、引継起点4b9c2664a0db858743a20cd98f9e97f32150cef0。前回配布6aed7f7bb3d67535348a32d49818795cbd695f93以降は検証・引き継ぎ文書のみ。CLIP-012と履歴のカレンダーからの日付検索。実機の受入判定、正式Stableは行わない。
+
 ## v0.7.0 Preview（2026-12-17）
 - [検証・配布記録](docs/VERIFICATION-0.7.0.md)：対応ソース 6aed7f7bb3d67535348a32d49818795cbd695f93。BuildKit 3,294,874 bytes、SHA-256 277340a72c7b7e47b4b8799d48b5f89680e75ab3b3751a209231c3cbd0de02c7。新規展開後 Linux 15/15、MinGW 構文検査10単位。Windows 実機受入は未確認。
 - 作業枝 dots/clip-r5-20261217。前回配布ソース fbb01e475893f22163e3143001c7c404b0e11e08、その文書追記 b5e9ab7a2801b0c8129746a9dc7457b8b3828fd8 を基準に継承。管理枝の 7224310586f39b50f1264dba04d4a2c169075ebd は0.5.0追補。連結・差分は既存機能で、重複実装しない。

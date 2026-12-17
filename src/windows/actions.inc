@@ -56,7 +56,9 @@ void sendReserved() {
     menu(1);
   }
 }
-std::deque<std::pair<Id, Event>> memory;
+std::deque<std::pair<Id, std::shared_ptr<Event>>> memory;
+std::shared_ptr<std::atomic_bool> ramSearch;
+void cancelRamSearch() {if(ramSearch) ramSearch->store(true);ramSearch.reset();}
 Id nextLocal = -1, editing = 0, activePicture = 0;
 bool autoOcr = false;
 bool temporary = false, pinnedOnly = false, english = false, fifo = true,
@@ -233,6 +235,15 @@ void exportImage(int i) {
     p.notify(L"別ファイルに保存中…");
 }
 std::string sourceFilter;
+bool strictSearch = false;
+Millis dayStart=0,dayEnd=0;
+calendar::Month selectedMonth;
+int selectedDay=0;
+void clearDate() {dayStart=dayEnd=0;selectedDay=0;p.dateFilterLabel.clear();}
+void showMonth() {
+  p.form(ui::Workspace::calendar,std::to_wstring(p.visibleMonth.year)+L" 年  "+
+                                std::to_wstring(p.visibleMonth.month)+L" 月   /   履歴を検索");
+}
 int period = 0;
 unsigned minChars = 0;
 std::wstring sourceTemplate;
@@ -347,7 +358,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.7.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.8.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -400,7 +411,9 @@ void menu(int kind) {
         {L"コピー元で絞り込み", wide(sourceFilter)},
         {L"期間", period ? std::to_wstring(period) + L" 日以内" : L"すべて"},
         {L"本文の長さ",
-         minChars ? std::to_wstring(minChars) + L" 字以上" : L"制限なし"}};
+         minChars ? std::to_wstring(minChars) + L" 字以上" : L"制限なし"},
+        {L"検索の一致方法", strictSearch ? L"厳密：文字をそのまま比較" : L"標準：大小文字を区別しない"},
+        {L"カレンダーから日付を選択", dayEnd ? p.dateFilterLabel : L"選んだ日だけを表示"}};
   }
   p.form(kind == 0 ? 1 : 6,
          std::array<std::wstring, 6>{L"設定", L"ツールと履歴管理", L"画像編集",
@@ -665,7 +678,7 @@ void option(int i) {
     } else if (i == 2) {
       if (temporary) {p.heading=L"一時履歴は検索登録の対象外です"; p.refresh(); return;}
       p.tab=1; before[1]=0; pages[1].clear(); pinnedOnly=false;
-      period=0; sourceFilter.clear(); minChars=0;
+      period=0; clearDate(); sourceFilter.clear(); minChars=0;
       p.muting=true; SetWindowText(p.search,L""); p.muting=false;
       returnList(); SetFocus(p.search);
     } else if (i == 3) showOcrSettings();
@@ -776,10 +789,13 @@ void option(int i) {
       return;
     }
     case 8:
+      cancelRamSearch();
       temporary = !temporary;
       resetCapture();
       cancelPaste();
       memory.clear();
+      sourceFilter.clear();period=0;minChars=0;pinnedOnly=false;clearDate();
+      for(auto &v:before)v=0;for(auto &v:pages)v.clear();
       sourceTemplate.clear();
       p.muting = true;
       SetWindowText(p.search, L"");
@@ -806,7 +822,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.7.0 Preview",
+          4, L"Clipvionyx  0.8.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -980,9 +996,17 @@ void option(int i) {
       p.form(5, L"コピー元のアプリ名（部分一致）", wide(sourceFilter));
       return;
     }
+    if(i==1 && temporary){p.notify(L"一時履歴はピン留めできません");return;}
+    if (i == 9 && p.tab!=3) {
+      if(selectedDay) p.visibleMonth=selectedMonth;
+      else {SYSTEMTIME local{};GetLocalTime(&local);p.visibleMonth={local.wYear,local.wMonth};}
+      showMonth();return;
+    }
+    if (i == 8) { strictSearch=!strictSearch; before[p.tab]=0; pages[p.tab].clear(); returnList(); return; }
     if (i == 6 || i == 7) {
-      if (i == 6)
-        period = period == 0 ? 1 : period == 1 ? 7 : period == 7 ? 30 : 0;
+      if (i == 6) {
+        clearDate();period = period == 0 ? 1 : period == 1 ? 7 : period == 7 ? 30 : 0;
+      }
       else
         minChars = minChars == 0 ? 100 : minChars == 100 ? 500 : 0;
       before[p.tab] = 0;
@@ -996,6 +1020,7 @@ void option(int i) {
     }
     if (i == 0) {
       sourceFilter.clear();
+      strictSearch=false;clearDate();
       period = 0;
       minChars = 0;
     }
@@ -1027,6 +1052,19 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if (p.page==ui::Workspace::calendar) {
+    if(id==90){menu(5);return;}
+    if(id==92||id==93){if(p.visibleMonth.step(id==92?-1:1))showMonth();return;}
+    if(id==94) clearDate();
+    else {
+      auto bounds=calendar::localBounds(p.visibleMonth,id-150);
+      if(!bounds){p.notify(L"この日付の範囲を決定できません");return;}
+      dayStart=bounds->first;dayEnd=bounds->second;selectedMonth=p.visibleMonth;selectedDay=id-150;period=0;
+      p.dateFilterLabel=L"日付: "+std::to_wstring(selectedMonth.year)+L"/"+
+        std::to_wstring(selectedMonth.month)+L"/"+std::to_wstring(selectedDay)+L"  /  絞り込みから解除";
+    }
+    before[p.tab]=0;pages[p.tab].clear();returnList();return;
+  }
   if (p.page == ui::Workspace::shortcut) { chooseShortcut(id); return; }
   if (p.page == ui::Workspace::consent) {
     if (id == 90) showOcrSettings();

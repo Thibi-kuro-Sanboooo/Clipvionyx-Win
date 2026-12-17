@@ -1,4 +1,4 @@
-Clipvionyx v0.7.0 Preview  |  Windows x64
+Clipvionyx v0.8.0 Preview  |  Windows x64
 
 書き込み可能なローカルフォルダーに ZIP 全体を展開し、Clipvionyx.exe を起動します。
 通常は起動時から監視します。履歴・画像・設定・バックアップは平文です。
@@ -81,3 +81,5 @@ Windows のスタートアップにショートカットを作るため、移動
 
 未署名の確認版。インストール不要。プロジェクトライセンス未決定。
 組み込み SQLite 3.55.0 は public domain。https://sqlite.org/copyright.html
+
+0.8.0の検索：標準検索は英字の大小や全角ASCIIに関係なく一致します。画像のOCR認識文字の場合だけ空白・改行を吸収します。「絞り込み」で厳密検索に切り替えられます。履歴の保存日を指定するときは同じ画面のカレンダーを使用してください。検索はすべて端末内、原文・画像を変更せず、索引再構築も不要です。Unicode-3.0の許諾はUNICODE-LICENSE.txtを参照。

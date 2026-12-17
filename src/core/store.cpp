@@ -1,4 +1,5 @@
 #include "schema.hpp"
+#include "search_sql.hpp"
 #include "assets.hpp"
 #include <algorithm>
 #include <array>
@@ -107,6 +108,7 @@ public:
   explicit Database(fs::path p, Pictures *adapter)
       : path(std::move(p)), pictures(adapter), conn(initialize(path)),
         db(conn.get()) {
+    registerSearch(db);
     if (pictures)
       upgrade(db, path, *pictures);
     else
@@ -297,19 +299,24 @@ public:
       if (q.pinned_only)
         sql += "AND pinned=1 ";
       if (!q.source.empty())
-        sql += "AND instr(source,?5) ";
+        sql += q.strict_search ? "AND instr(source,?5) " : "AND clip_match(source,?5) ";
       if (q.since)
         sql += "AND stamp>=?6 ";
       if (q.min_chars && k == Kind::text)
         sql += "AND length((SELECT body FROM content WHERE id=h.payload))>=?7 ";
       sql += "AND (?5 IS NOT NULL AND ?6 IS NOT NULL AND ?7 IS NOT NULL) ";
-      sql += R"(AND (?3='' OR instr(source,?3) OR CASE kind
+      sql += q.until ? "AND stamp<?8 " : "AND ?8 IS NOT NULL ";
+      sql += q.strict_search ? R"(AND (?3='' OR instr(source,?3) OR CASE kind
  WHEN 0 THEN instr((SELECT body FROM content WHERE id=h.payload),?3)
  WHEN 1 THEN instr(preview,?3)
  WHEN 2 THEN EXISTS(SELECT 1 FROM metadata WHERE event=h.id AND (instr(path,?3) OR instr(name,?3))) END)
- ORDER BY id DESC LIMIT ?4)";
+ )" : R"(AND (?3='' OR clip_match(source,?3) OR CASE kind
+ WHEN 0 THEN clip_match((SELECT body FROM content WHERE id=h.payload),?3)
+ WHEN 1 THEN clip_ocr(preview,?3)
+ WHEN 2 THEN EXISTS(SELECT 1 FROM metadata WHERE event=h.id AND (clip_match(path,?3) OR clip_match(name,?3))) END) )";
+      sql += " ORDER BY id DESC LIMIT ?4";
       Statement s(db, sql.c_str(), int(k), q.before ? q.before - 1 : INT64_MAX,
-                  q.contains, q.limit, q.source, q.since, q.min_chars);
+                  q.contains, q.limit, q.source, q.since, q.min_chars,q.until);
       std::vector<Row> rows;
       while (s.next())
         rows.push_back({s.num(), s.num(1), s.str(2), s.str(3), bool(s.num(4)),
@@ -360,9 +367,9 @@ public:
   Result<std::vector<Snippet>> snippets(const Query &q) override {
     return guard([&] {
       validate(q);
-      std::string sql =
-          R"(SELECT id,category,name,body FROM snippets WHERE id<=?1 AND
- (?2='' OR instr(category,?2) OR instr(name,?2) OR instr(body,?2)) ORDER BY )";
+      std::string sql = "SELECT id,category,name,body FROM snippets WHERE id<=?1 AND ";
+      sql += q.strict_search ? "(?2='' OR instr(category,?2) OR instr(name,?2) OR instr(body,?2)) ORDER BY "
+                             : "(?2='' OR clip_match(category,?2) OR clip_match(name,?2) OR clip_match(body,?2)) ORDER BY ";
       if (q.snippet_order == 1)
         sql += "name COLLATE NOCASE,";
       if (q.snippet_order == 2)

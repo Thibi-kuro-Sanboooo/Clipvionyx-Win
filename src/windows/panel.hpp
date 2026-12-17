@@ -41,6 +41,8 @@ struct Panel {
   bool pan = false;
   float zoom = 0, offsetX = 0, offsetY = 0;
   ui::Workspace workspace;
+  calendar::Month visibleMonth;
+  std::wstring dateFilterLabel;
   std::wstring ocrOrigin, translationStatus;
   bool editorMenu = false, copyKeys = false;
   std::shared_ptr<Image> canvasPreview;

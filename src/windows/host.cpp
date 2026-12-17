@@ -1,4 +1,5 @@
 #include "worker.hpp"
+#include <clipvionyx/core/ram_search.hpp>
 #include "shortcut.hpp"
 #include <clipvionyx/core/ocr_index.hpp>
 #include "text_batch.hpp"
@@ -56,6 +57,7 @@ public:
   size_t queuedBytes = 0;
   void quit() {
     closing = true;
+    cancelRamSearch();
     paused = true;
     resetCapture();
     cancelPaste();
@@ -140,10 +142,10 @@ public:
         issue();
         return;
       }
-      memory.emplace_front(nextLocal--, std::move(*event));
+      memory.emplace_front(nextLocal--, std::move(event));
       size_t sum = 0;
       for (auto it = memory.begin(); it != memory.end(); ++it) {
-        auto &data = it->second.payload;
+        auto &data = it->second->payload;
         if (auto img = std::get_if<Image>(&data))
           sum += img->bytes.size();
         else if (auto t = std::get_if<std::string>(&data))
@@ -207,6 +209,7 @@ public:
     status();
   }
   void reload() {
+    cancelRamSearch();
     wchar_t q[257]{};
     GetWindowText(p.search, q, 257);
     int token = ++generation, tab = p.tab;
@@ -218,23 +221,41 @@ public:
     clearEdit();
     p.loading = false;
     if (temporary && tab != 3) {
-      for (auto &[id, e] : memory) {
-        if (e.payload.index() != tab)
-          continue;
-        Entry row{id, L"", L"RAM"};
-        if (tab == 0)
-          row.title = wide(std::get<std::string>(e.payload));
-        if (tab == 1) {
-          row.image = std::make_shared<Image>(std::get<Image>(e.payload));
-          row.title = L"一時画像";
+      Query query{utf8(q),0,36,pinnedOnly,sourceFilter,
+        dayEnd ? dayStart : period ? now()-period*86400000LL : 0,minChars,0,0,strictSearch,dayEnd};
+      auto cancel=ramSearch=std::make_shared<std::atomic_bool>(false);
+      p.select(0);p.loading=true;
+      if(!worker.list([this,token,tab,cancel,events=memory,query=std::move(query)](Store &)->Action {
+        search::RamFilter match(query);std::vector<Id> ids;
+        for(const auto &[id,event]:events){
+          if(*cancel)return {};
+          if(match.matches(Kind(tab),*event,*cancel)) ids.push_back(id);
         }
-        if (tab == 2)
-          row.title = description(std::get<Files>(e.payload));
-        if (row.title.find(q) != std::wstring::npos)
-          p.rows.push_back(row);
-      }
-      p.batch.reconcile(p.visibleIds());
-      p.select(0);
+        if(*cancel)return {};
+        return [this,token,tab,cancel,ids=std::move(ids)]{
+          if(*cancel||token!=generation||!temporary||closing||p.page||p.tab!=tab)return;
+          p.loading=false;p.invalidateTargets();p.rows.clear();
+          auto summary=[](const std::string &v){
+            size_t n=std::min<size_t>(v.size(),240);
+            while(n<v.size() && n && (static_cast<unsigned char>(v[n])&0xc0)==0x80)--n;
+            return wide(std::string_view(v).substr(0,n));
+          };
+          for(Id id:ids){
+            auto it=std::find_if(memory.begin(),memory.end(),[id](auto &item){return item.first==id;});
+            if(it==memory.end())continue;
+            auto &payload=it->second->payload;Entry row{id,L"",L"RAM"};
+            if(auto t=std::get_if<std::string>(&payload))row.title=summary(*t);
+            else if(auto im=std::get_if<Image>(&payload)){
+              row.image=std::shared_ptr<Image>(it->second,im);row.title=L"一時画像";
+            }else {
+              const auto &f=std::get<Files>(payload);
+              if(!f.items.empty())row.title=summary(f.items.front().path);
+            }
+            p.rows.push_back(std::move(row));
+          }
+          p.batch.reconcile(p.visibleIds());p.select(0);
+        };
+      })){p.loading=false;issue();}
       return;
     }
     p.select(0);
@@ -242,10 +263,10 @@ public:
     if (!worker.list([this, token, tab,
                         query = Query{utf8(q), tab == 3 ? 0 : before[tab], 36,
                                       pinnedOnly && tab != 3, sourceFilter,
-                                      period ? now() - period * 86400000LL : 0,
+                                      dayEnd ? dayStart : period ? now() - period * 86400000LL : 0,
                                       minChars, order,
                                       tab == 3 ? Id(pages[tab].size() * 36)
-                                               : 0}](Store &db) {
+                                               : 0, strictSearch, dayEnd}](Store &db) {
           std::vector<Entry> entries;
           bool ok = false;
           if (tab == 3) {
@@ -265,7 +286,7 @@ public:
             if (auto rows = std::get_if<std::vector<Row>>(&result)) {
               ok = true;
               for (auto &r : *rows) {
-                Entry e{r.id, tab==1 ? wide(ui::imageSummary(r.preview,query.contains)) :
+                Entry e{r.id, tab==1 ? wide(ui::imageSummary(r.preview,query.contains,query.strict_search)) :
                                        wide(r.preview), wide(r.source), {}, r.pinned};
                 time_t seconds = r.utc_ms / 1000;
                 tm local{};
@@ -367,6 +388,7 @@ public:
       return;
     }
     ++generation;
+    cancelRamSearch();
     cancelPaste();
     p.invalidateTargets();
     p.batch = {};
@@ -401,9 +423,9 @@ public:
         p.notify(L"一時履歴は保存されません");
         return;
       }
-      auto &data = it->second.payload;
+      auto &data = it->second->payload;
       if (mode == 67) {
-        dragOut(p.hwnd, it->second.payload);
+        dragOut(p.hwnd, it->second->payload);
         return;
       }
       if (tab == 2 || mode == 5) {
@@ -414,7 +436,7 @@ public:
           p.detail = true;
           p.refresh();
         } else
-          p.form(4, L"一時履歴", entry.title);
+          p.form(4,L"一時履歴",tab==0 ? wide(std::get<std::string>(data)) : description(std::get<Files>(data)));
       } else {
         DWORD n{};
         if (!publish(p.hwnd, data, &n)) {

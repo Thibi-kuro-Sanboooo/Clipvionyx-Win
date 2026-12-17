@@ -93,10 +93,13 @@ int wmain(int argc, wchar_t **argv) {
     BITMAPINFOHEADER dib{40, 2, 2, 1, 32};
     std::vector<BYTE> pixels(56, 0x70);
     memcpy(pixels.data(), &dib, 40);
-    if (!db.append({now, 2, "QA", Origin::edited,
-                    Image{Encoding::dib, 2, 2, pixels}})
-             .index())
+    auto captured=db.append({now, 2, "QA", Origin::edited,
+                    Image{Encoding::dib, 2, 2, pixels}});
+    if (!captured.index() || !db.annotate(std::get<1>(captured).id,"Ｔ i\r\nＢ　Ｏ").index())
       return 12;
+    // A newer decoy makes an accidentally unfiltered result distinguishable.
+    if(!db.append({now+1,4,"QA",Origin::edited,Image{Encoding::dib,2,2,pixels}}).index())
+      return 44;
     if (!db.append(
                {now, 3, "QA", Origin::edited,
                 Files{Operation::copy, {{"synthetic.zip", "synthetic.zip"}}}})
@@ -127,7 +130,7 @@ int wmain(int argc, wchar_t **argv) {
     if (!h)
       return 15;
     Sleep(450);
-    if (!awaitRows(loc, 3) ||
+    if (!awaitRows(loc, 4) ||
         count(loc, "SELECT count(*) FROM content WHERE "
                    "body='実行試験📎'||char(13,10)||'preview'") != 1)
       return 16;
@@ -145,7 +148,7 @@ int wmain(int argc, wchar_t **argv) {
       int view = 0;
       using clipvionyx::ui::Box;
       using clipvionyx::ui::Layout;
-      auto click = [&](Box (*target)(const Layout &)) {
+      auto click = [&](auto target) {
         RECT r{};
         GetClientRect(h, &r);
         HDC dc = CreateCompatibleDC(nullptr);
@@ -188,6 +191,45 @@ int wmain(int argc, wchar_t **argv) {
         Sleep(300);
       };
       Sleep(400);
+      // Open the actual image tab; send text to the visible search EDIT. F2
+      // can only affect a matching selected row. No clipboard use or OCR API.
+      click([](const Layout &g) { return g.tab(1); });
+      HWND search=nullptr;
+      for(HWND it=GetWindow(h,GW_CHILD);it;it=GetWindow(it,GW_HWNDNEXT))
+        if(IsWindowVisible(it)){wchar_t cls[32]{};GetClassNameW(it,cls,32);
+          if(!_wcsicmp(cls,L"Edit")) {search=it;break;}}
+      if(!search) return 40;
+      // First prove a nonmatch does not pin, even if a stale request arrives.
+      SendMessageW(search,WM_SETTEXT,0,(LPARAM)L"no-such-ocr-31415");
+      Sleep(350);SendMessageW(h,WM_KEYDOWN,VK_F2,0);Sleep(100);
+      if(count(loc,"SELECT pinned FROM history WHERE kind=1 AND seq=2")!=0) return 41;
+      SendMessageW(search,WM_SETTEXT,0,(LPARAM)L"tibo");
+      // Selection is asynchronous; send one successful pin only. The newer
+      // decoy must remain untouched throughout.
+      bool hit=false;
+      for(int attempt=0;attempt<3 && !hit;++attempt){
+        Sleep(80);SendMessageW(h,WM_KEYDOWN,VK_F2,0);
+        hit=awaitRows(loc,1,"SELECT pinned FROM history WHERE kind=1 AND seq=2");
+      }
+      if(!hit || count(loc,"SELECT pinned FROM history WHERE kind=1 AND seq=4")!=0) return 43;
+      // Select the last option in the actual two-column filter layout.
+      // Pick an arbitrary valid day of the previous month,
+      // expect no row; remove just the calendar restriction and find it again.
+      click([](const Layout &g){return g.action(0,4,1);});
+      click([](const Layout &g){return g.option(9);});
+      click([](const Layout &g){return g.action(0,3,0);});
+      // Cell 10 is a valid day in every month, regardless of first weekday.
+      click([](const Layout &g){return g.calendarDay(10);});
+      SendMessageW(h,WM_KEYDOWN,VK_F2,0);Sleep(170);
+      if(count(loc,"SELECT pinned FROM history WHERE kind=1 AND seq=2")!=1) return 45;
+      click([](const Layout &g){return g.action(0,4,1);});
+      click([](const Layout &g){return g.option(9);});
+      click([](const Layout &g){return g.action(2,3,0);});
+      SendMessageW(h,WM_KEYDOWN,VK_F2,0);
+      if(!awaitRows(loc,0,"SELECT pinned FROM history WHERE kind=1 AND seq=2") ||
+         count(loc,"SELECT pinned FROM history WHERE kind=1 AND seq=4")!=0) return 46;
+      SendMessageW(search,WM_SETTEXT,0,(LPARAM)L"");
+      click([](const Layout &g) { return g.tab(0); });
       click([](const Layout &g) { return g.settings(); });
       click([](const Layout &g) { return g.option(0); });
       if (!fs::exists(loc / L"preferences.txt"))

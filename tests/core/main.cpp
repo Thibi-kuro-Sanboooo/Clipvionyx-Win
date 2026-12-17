@@ -1,5 +1,6 @@
 #include "../../src/windows/text_batch.hpp"
 #include <clipvionyx/core/ocr_index.hpp>
+#include <clipvionyx/core/ram_search.hpp>
 #include <future>
 #include "../../src/core/assets.hpp"
 #include <clipvionyx/core/runtime_policy.hpp>
@@ -75,7 +76,7 @@ void scale(const std::string &dir) {
   };
   for (int i = 1; i <= 100000; ++i) {
     auto e =
-        event(std::string(i == 1 ? "唯一の検索結果" : "日本語 English 📎 ") +
+        event(std::string(i == 1 ? "唯一の検索結果 RareNeedle" : "日本語 English 📎 ") +
               std::to_string(i));
     auto t = Clock::now();
     CHECK(ok(db->append(e)).id == i);
@@ -91,6 +92,13 @@ void scale(const std::string &dir) {
       }
       std::cout << i << " rare JP search";
       report(search);
+      if(i==100000){
+        std::vector<double> folded;
+        for(int n=0;n<20;++n){auto start=Clock::now();
+          auto hits=ok(db->list(Kind::text,{"rareneedle"}));
+          folded.push_back(elapsed(start));CHECK(hits.size()==1 && hits.front().id==1);}
+        std::cout<<"100000 rare folded EN search";report(folded);
+      }
     }
   }
   std::cout << "commit";
@@ -169,6 +177,63 @@ void textBatchSuite(const std::string &dir) {
   CHECK(!planText(selection,displayed(),TextAction::down,false));
   CHECK(std::get<std::string>(ok(db->read(hidden)).payload)=="別の履歴");
 }
+// No migrations or backfill are needed. Exercise the same Store used by Host,
+ // an already-saved OCR annotation, endpoint strictness, temp-policy and restart.
+void searchSuite(const std::string &dir) {
+  auto db=ok(open_store(dir));
+  const auto img=ok(db->append(event(dib(1)))).id;
+  const auto img2=ok(db->append(event(dib(2)))).id;
+  const std::string ocr=std::string(500,'x')+"Ｔ i\r\nＢ　Ｏ 📎北 京 Straße";
+  ok(db->annotate(img,ocr));
+  ok(db->annotate(img2,"T.i-bo t i b※o"));
+  const auto t=ok(db->append(event(std::string("T I b O - Straße")))).id;
+  auto s=ok(db->save({0,"Group","投稿ＴｉＢｏ","本文 Ti bo"})).id;
+  auto files=event(Files{Operation::copy,{{"X:\\T i B O\\AbC.ZIP","AbC.ZIP"}}});
+  files.source="ＥＤＩＴＯＲ.exe";
+  auto f=ok(db->append(files)).id;
+  db.reset(); db=ok(open_store(dir));
+  auto ids=[&](Kind k,std::string term,bool strict=false) {
+    Query q{term};q.strict_search=strict;
+    std::vector<Id> hits;for(const auto &r:ok(db->list(k,q))) hits.push_back(r.id);return hits;
+  };
+  for(const char *q:{"tibo","Tibo","TIBO","T i b o","ＴＩＢＯ","北京","📎","STRASSE"})
+    CHECK(ids(Kind::image,q)==std::vector<Id>{img});
+  CHECK(ids(Kind::image,"iB").size()==2);
+  CHECK(ids(Kind::image,"tibo",true).empty());
+  CHECK(ids(Kind::image,"i\r\nＢ",true)==std::vector<Id>{img});
+  CHECK(ids(Kind::image,"※")==std::vector<Id>{img2});
+  CHECK(ids(Kind::image," ").size()==2);
+  CHECK(ids(Kind::image,"\t").empty());
+  CHECK(ids(Kind::image,"").size()==2);
+  CHECK(ids(Kind::text,"tibo").empty());
+  CHECK(ids(Kind::text,"strasse")==std::vector<Id>{t});
+  CHECK(ids(Kind::files,"tibo").empty());
+  CHECK(ids(Kind::files,"abc.zip")==std::vector<Id>{f});
+  CHECK(ids(Kind::files,"editor.exe")==std::vector<Id>{f});
+  Query bySrc;bySrc.source="EdItOr.ExE";CHECK(ok(db->list(Kind::files,bySrc)).size()==1);
+  CHECK(ok(db->snippets({"tibo"})).size()==1 && ok(db->snippets({"tibo"})).front().id==s);
+  CHECK(ok(db->snippets({"gROUp"})).size()==1 && ok(db->snippets({"gROUp"})).front().id==s);
+  Query exact{"tibo"};exact.strict_search=true;CHECK(ok(db->snippets(exact)).empty());
+  CHECK(ok(db->list(Kind::image,{"tibo"})).front().preview==ocr);
+  CHECK(std::get<Image>(ok(db->read(img)).payload).bytes==dib(1).bytes);
+  CHECK(std::get<Files>(ok(db->read(f)).payload).items.front().path=="X:\\T i B O\\AbC.ZIP");
+  CHECK(ok(db->snippets({""})).front().text=="本文 Ti bo");
+  std::atomic_bool cancel{false};Query rq{"abc.zip"};rq.source="EDITOR";
+  search::RamFilter rf(rq);CHECK(rf.matches(Kind::files,files,cancel));
+  rq.source="other";CHECK(!search::RamFilter(rq).matches(Kind::files,files,cancel));
+  cancel=true;CHECK(!rf.matches(Kind::files,files,cancel));cancel=false;
+  auto rt=event(std::string("ß📎"));rq=Query{"SS"};rq.min_chars=2;
+  CHECK(search::RamFilter(rq).matches(Kind::text,rt,cancel));rq.min_chars=3;
+  CHECK(!search::RamFilter(rq).matches(Kind::text,rt,cancel));
+  std::string boundary(8191,'x');boundary+="abc";
+  CHECK(search::Pattern("abc",false,true).find(boundary,nullptr,&cancel));
+  CHECK(search::Pattern("ΟΣ").find("ος") && search::Pattern("ος").find("οσ"));
+  CHECK(search::Pattern("i̇").find("İ") && search::Pattern("ss").find("ẞ"));
+  CHECK(search::Pattern("𐐨").find("𐐀") && !search::Pattern("i",false,true).find("İ"));
+  Query day;day.since=100;day.until=101;CHECK(ok(db->list(Kind::text,day)).size()==1);
+  day.until=100;CHECK(ok(db->list(Kind::text,day)).empty());
+  day.since=101;day.until=102;CHECK(ok(db->list(Kind::text,day)).empty());
+}
 int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
@@ -178,7 +243,9 @@ int main(int argc, char **argv) {
   CHECK(fs::create_directories(dir));
   int result = 0;
   try {
-    if (suite == "scale")
+    if (suite == "search")
+      searchSuite(path(dir));
+    else if (suite == "scale")
       scale(path(dir));
     else if (suite == "text_batch")
       textBatchSuite(path(dir));

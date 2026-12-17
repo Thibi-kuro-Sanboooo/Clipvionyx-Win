@@ -241,6 +241,7 @@ bool Panel::render(HDC dc, int w, int h) {
     button(W - 130, 54, 112, 90,
            !ocrOrigin.empty() ? L"OCR に戻る" :
            page == ui::Workspace::shortcut ? L"設定に戻る" :
+           page == ui::Workspace::calendar ? L"絞り込みに戻る" :
            page == ui::Workspace::consent ? L"OCR 設定へ" :
            page == ui::Workspace::canvas ? L"編集を破棄" :
            page == ui::Workspace::resize || page == ui::Workspace::jpeg ||
@@ -312,6 +313,20 @@ bool Panel::render(HDC dc, int w, int h) {
       b=grid.action(0,3,0); button(b.x,b.y,b.w,90,L"キャンセル");
       b=grid.action(1,3,0); button(b.x,b.y,b.w,92,L"初期値を入力");
       b=grid.action(2,3,0); button(b.x,b.y,b.w,91,L"登録して保存",true);
+    } else if (page == ui::Workspace::calendar) {
+      const auto m=visibleMonth; const int start=m.firstWeekday();
+      const wchar_t *week=L"日月火水木金土";
+      for (int i=0;i<7;++i) {
+        const auto cell=grid.calendarDay(i);
+        label(std::wstring(1,week[i]),cell.x,112,cell.w,26,14,dim,true,true);
+      }
+      for(int day=1;day<=m.count();++day) {
+        const auto cell=grid.calendarDay(start+day-1);
+        button(cell.x,cell.y,cell.w,150+day,std::to_wstring(day));
+      }
+      auto b=grid.action(0,3,0);button(b.x,b.y,b.w,92,L"前の月");
+      b=grid.action(1,3,0);button(b.x,b.y,b.w,93,L"翌月");
+      b=grid.action(2,3,0);button(b.x,b.y,b.w,94,L"日付を解除");
     } else if (page == ui::Workspace::consent) {
       block(16,99,grid.content(),250,soft);
       label(L"新しい画像だけを端末内の Windows OCR で解析します。",30,116,W-60,26,15,fg,true);
@@ -561,7 +576,7 @@ bool Panel::render(HDC dc, int w, int h) {
           : page ? L"F6  操作を選択     Enter  実行     Esc  戻る"
           : detail ? L"＋ / −  拡大・縮小     矢印  移動     Esc  戻る"
           : batch.active() ? L"クリック  切替     Shift  範囲     Ctrl+A  このページ     Esc  戻る"
-          : tab == 2 ? L"クリック  操作の詳細     元ファイルは変更しません"
+          : !dateFilterLabel.empty() && tab!=3 ? dateFilterLabel.c_str() : tab == 2 ? L"クリック  操作の詳細     元ファイルは変更しません"
           : copyKeys ? L"クリック・Enter・1〜Z  コピー     Space  詳細     F6  操作"
           : L"クリック  コピー     Enter・1〜Z  貼付     Space  詳細     F6  操作",
           20, H - 35, W - 40, 30, 13, dim, true, true);
@@ -705,6 +720,7 @@ bool Panel::key(int k) {
     return true;
   }
   if (page) {
+    if (k==VK_TAB && page==ui::Workspace::calendar) {return key(VK_F6);}
     if (k==VK_TAB && page==ui::Workspace::shortcut) { SetFocus(fields[0]); return true; }
     if (k == VK_TAB && page == ui::Workspace::retention) {
       SetFocus(fields[GetKeyState(VK_SHIFT)<0 ? 4 : 0]);

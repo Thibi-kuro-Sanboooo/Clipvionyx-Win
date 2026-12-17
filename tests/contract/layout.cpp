@@ -77,6 +77,25 @@ bool validate(Layout g, int step) {
   return true;
 }
 int main() {
+  using namespace clipvionyx::calendar;
+  if(Month{2024,2}.count()!=29 || Month{2025,2}.count()!=28 || Month{2026,12}.firstWeekday()!=2 ||
+     localBounds({2025,2},29) || !localBounds({2024,2},29)) return 20;
+  Month turn{2026,12};if(!turn.step(1) || turn.year!=2027 || turn.month!=1 || !turn.step(-1) || turn.month!=12) return 21;
+  for(auto h:{484,584,656}){auto g=Layout::fit(1024,h+28);
+    for(int i=0;i<42;++i){const auto b=g.calendarDay(i);
+      if(b.x<0 || b.y<135 || b.x+b.w>g.width || b.y+b.h>=g.bar())return 22;}}
+#ifdef __linux__
+  if(!setenv("TZ","America/New_York",1)) {
+    tzset();const auto spring=localBounds({2026,3},8),autumn=localBounds({2026,11},1);
+    if(!spring || !autumn || spring->second-spring->first!=23*3600000LL ||
+       autumn->second-autumn->first!=25*3600000LL) return 23;
+  }
+  if(!setenv("TZ","Pacific/Apia",1)) {
+    tzset();const auto pre=localBounds({2011,12},29),post=localBounds({2011,12},31);
+    if(!pre || !post || localBounds({2011,12},30) || pre->second!=post->first ||
+       pre->second-pre->first!=86400000) return 24;
+  }
+#endif
   Workspace work;
   auto token = work.epoch;
   if (!work.accepts(token, Workspace::reading, true, false) ||
@@ -104,6 +123,8 @@ int main() {
   std::string document;
   for(int i=0;i<40;++i) document+="画像📎ABC";
   if (imageSummary("PNG","")!="PNG" ||
+      imageSummary(document+"Ｔ i\r\nＢ　Ｏ", "tibo").find("Ｔ i\r\nＢ　Ｏ")==std::string::npos ||
+      imageSummary(document+"Ｔ i\r\nＢ　Ｏ", "tibo",true).find("Ｔ i\r\nＢ　Ｏ")!=std::string::npos ||
       imageSummary(document+"検査文","検査文").find("検査文")==std::string::npos ||
       imageSummary(document,"missing").size()>243 ||
       imageSummary(std::string(239,'x')+"📎","")!=std::string(239,'x')+"…") return 10;

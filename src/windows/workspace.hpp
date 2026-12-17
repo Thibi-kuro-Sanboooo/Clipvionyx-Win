@@ -1,5 +1,7 @@
 #pragma once
 #include "layout.hpp"
+#include <clipvionyx/core/search.hpp>
+#include <clipvionyx/core/calendar.hpp>
 #include <cstdint>
 #include <cmath>
 #include <deque>
@@ -14,16 +16,17 @@ namespace clipvionyx::ui {
 // Advancing the page cancels delivery and indexing, not the OS OCR thread.
 struct Workspace {
   std::uint64_t epoch{};
-  static constexpr int reading = 10, result = 11, canvas = 12, resize = 13, jpeg = 14, retention = 15, comparison = 16, consent = 17, shortcut = 18;
+  static constexpr int reading = 10, result = 11, canvas = 12, resize = 13, jpeg = 14, retention = 15, comparison = 16, consent = 17, shortcut = 18, calendar = 19;
   void leave() noexcept { ++epoch; }
   bool accepts(std::uint64_t ticket, int page, bool shown, bool closing) const {
     return ticket == epoch && page == reading && shown && !closing;
   }
 };
-// Display only a small window around the first literal UTF-8 hit. Never
+// Display only a small window around the first matching UTF-8 source byte. Never
 // truncate the search index in SQLite or pass an entire document to DWrite.
-inline std::string imageSummary(std::string_view full, std::string_view query) {
-  auto hit=query.empty() ? 0 : full.find(query);
+inline std::string imageSummary(std::string_view full, std::string_view query, bool strict=false) {
+  std::size_t hit=0;
+  if(!query.empty()) search::Pattern(query,true,strict).find(full,&hit);
   auto first=(hit!=full.npos && hit>12) ? hit-12 : 0;
   while (first>0 && (static_cast<unsigned char>(full[first])&0xc0)==0x80) --first;
   auto end=std::min(first+240,full.size());

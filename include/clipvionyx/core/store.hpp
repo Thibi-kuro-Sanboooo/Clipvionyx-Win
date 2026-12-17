@@ -67,6 +67,8 @@ struct Query {
   std::uint32_t min_chars = 0;
   int snippet_order = 0;
   Id offset = 0;
+  bool strict_search = false;
+  Millis until = 0; // exclusive; zero means unbounded
 };
 struct Row {
   Id id;
