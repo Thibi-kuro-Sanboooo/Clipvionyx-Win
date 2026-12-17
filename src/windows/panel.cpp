@@ -227,7 +227,7 @@ bool Panel::render(HDC dc, int w, int h) {
     block(x, y, w, 31, primary ? active : hot ? colors.hover : soft);
     label(title, x, y, w, 31, 14,
           primary   ? bg
-          : id == 3 ? colors.warn
+          : id == 3 || id == 144 || id == 145 ? colors.warn
           : hot     ? active
                     : fg,
           true, true);
@@ -371,7 +371,8 @@ bool Panel::render(HDC dc, int w, int h) {
     if (!search || (!GetWindowTextLength(search) && GetFocus() != search))
       label(L"検索    Ctrl + F", 30, 99, W - 174, 35, 14, dim);
     if (!rows.empty())
-      label(std::to_wstring(index + 1) + L" / " + std::to_wstring(rows.size()),
+      label(batch.active() ? std::to_wstring(batch.ids.size()) + L" 件選択" :
+            std::to_wstring(index + 1) + L" / " + std::to_wstring(rows.size()),
             W - 134, 99, 72, 35, 13, dim, true, true);
     block(14, 142, W - 28, barY - 151, colors.surface);
     if (rows.empty()) {
@@ -403,9 +404,18 @@ bool Panel::render(HDC dc, int w, int h) {
         if (sel)
           block(box.x, y + 6, 3, box.h - 12, active, 2);
         float mid = y + box.h * .5f;
-        block(26, mid - 11, 24, 22, row.marked ? colors.good : sel ? active : soft, 5);
-        label(std::wstring(1, keys[i]), 26, mid - 11, 24, 22, 13,
-              row.marked || sel ? bg : dim, true, true);
+        if (batch.active()) {
+          const bool checked = batch.has(row.id);
+          block(28, mid - 10, 20, 20, checked ? active : dim, 5);
+          if (checked)
+            label(L"✓", 26, mid - 11, 24, 22, 15, bg, true, true);
+          else
+            block(30, mid - 8, 16, 16, sel ? tint : colors.surface, 3);
+        } else {
+          block(26, mid - 11, 24, 22, sel ? active : soft, 5);
+          label(std::wstring(1, keys[i]), 26, mid - 11, 24, 22, 13,
+                sel ? bg : dim, true, true);
+        }
         if (row.image &&
             !picture(rt.Get(), *row.image, RectF(59, y + 2, 104, y + box.h - 2)))
           label(L"—", 61, y, 42, box.h, 14, dim);
@@ -436,7 +446,23 @@ bool Panel::render(HDC dc, int w, int h) {
         button(box.x, box.y, box.w, id, title, id == 1 || (id == 5 && tab == 2));
       }
     };
-    if (detail && tab == 1) {
+    if (batch.active()) {
+      if (batch.confirm) {
+        const auto caption = std::to_wstring(batch.ids.size()) + L" 件の履歴を削除";
+        bar(0, {{142,L"取り消す"},{145,caption.c_str()}});
+        label(tab == 2 ? L"ファイル本体は削除されません" :
+                         L"削除すると元に戻せません。対象を確認してください",
+              16,barY+37,grid.content(),31,14,colors.warn,true,true);
+      } else {
+        bar(0, {{141,L"すべて選択"},{142,L"全解除"},{144,L"選択を削除…"},{143,L"選択終了"}});
+        if (tab == 0 && !ephemeral)
+          bar(1, {{57,L"まとめて使う"},{147,L"順送りに登録"}});
+        else
+          label(tab == 2 ? L"ファイル本体は変更しません。まとめ・順送りは通常のテキストのみ" :
+                          L"まとめ・順送りは通常のテキスト履歴のみ対応しています",
+                16,barY+37,grid.content(),31,13,dim,true,true);
+      }
+    } else if (detail && tab == 1) {
       bar(0, {{90, L"一覧に戻る"},
                 {60, L"縮小"},
                 {61, L"拡大"},
@@ -469,12 +495,12 @@ bool Panel::render(HDC dc, int w, int h) {
         bar(1, {{55, L"並び替え"}, {68, L"画像定型"}, {59, L"ツール"}});
       else if (tab == 0)
         bar(1, {{54, L"絞り込み"},
-                  {56, L"選択 ±"},
+                  {56, L"複数選択"},
                   {57, L"まとめて"},
                   {58, L"順送り"},
                   {59, L"ツール"}});
       else
-        bar(1, {{54, L"絞り込み"}, {66, L"保存先"}, {59, L"ツール"}});
+        bar(1, {{54, L"絞り込み"}, {56, L"複数選択"}, {66, L"保存先"}, {59, L"ツール"}});
     }
   }
   if (!notice.empty())
@@ -486,6 +512,7 @@ bool Panel::render(HDC dc, int w, int h) {
                             L"画像上をドラッグ  /  Ctrl+Z で元に戻す  /  数値指定も可能")
           : page ? L"F6  操作を選択     Enter  実行     Esc  戻る"
           : detail ? L"＋ / −  拡大・縮小     矢印  移動     Esc  戻る"
+          : batch.active() ? L"クリック  切替     Shift  範囲     Ctrl+A  このページ     Esc  戻る"
           : tab == 2 ? L"クリック  操作の詳細     元ファイルは変更しません"
           : copyKeys ? L"クリック・Enter・1〜Z  コピー     Space  詳細     F6  操作"
           : L"クリック  コピー     Enter・1〜Z  貼付     Space  詳細     F6  操作",
@@ -498,12 +525,46 @@ void Panel::refresh() {
   if (search)
     InvalidateRect(search, nullptr, TRUE);
 }
+void Panel::cancelRange() {
+  if (!rangeGesture) return;
+  batch = std::move(rangeGesture->before);
+  batch.confirm = false;
+  rangeGesture.reset();
+  press.reset();
+  if (hwnd) {
+    KillTimer(hwnd, 11);
+    if (GetCapture() == hwnd) ReleaseCapture();
+  }
+  batchChanged();
+}
+void Panel::batchChanged() {
+  ++revision;
+  focus = -1;
+  press.reset();
+  buttons.clear();
+  refresh();
+}
+void Panel::rangeTo(int next) {
+  if (!rangeGesture || rows.empty()) return;
+  auto &g = *rangeGesture;
+  const int pos = std::clamp(next,0,int(rows.size())-1);
+  if (g.moving && pos == index) return;
+  g.moving = true;
+  batch.enter(tab);
+  if (!batch.range(visibleIds(),g.start(),rows[pos].id,g.base())) {
+    cancelRange();
+    return;
+  }
+  select(pos);
+  batchChanged();
+}
 void Panel::select(int i) {
   const int next = std::clamp(i, 0, std::max(0, int(rows.size()) - 1));
   // A focused action must not silently transfer to a different history item,
   // even if a wheel/keyboard round trip returns to the same index.
   if (next != index) {
     ++revision;
+    if (batch.confirm) { batch.confirm = false; buttons.clear(); }
     press.reset();
     focus = -1;
   }
@@ -540,6 +601,37 @@ Hit Panel::hit(int x, int y) const {
 }
 bool Panel::key(int k) {
   bool ctrl = GetKeyState(VK_CONTROL) < 0;
+  if (rangeGesture) {
+    if (k == VK_ESCAPE) cancelRange();
+    return true;
+  }
+  if (!page && !detail && tab < 3 && ctrl && k == 'A') {
+    action(141);
+    return true;
+  }
+  if (batch.active() && !page && !detail) {
+    if (k == VK_ESCAPE) { action(batch.confirm ? 142 : 143); return true; }
+    if (k == VK_DELETE) { if (!batch.confirm) action(144); return true; }
+    if (k == VK_SPACE || (k == VK_RETURN && focus < 0)) {
+      if (!rows.empty() && !batch.confirm) { batch.toggle(selected()); batchChanged(); }
+      return true;
+    }
+    if (k == VK_UP || k == VK_DOWN) {
+      const auto from = batch.anchor ? batch.anchor : selected();
+      select(index + (k == VK_UP ? -1 : 1));
+      if (GetKeyState(VK_SHIFT) < 0 && !rows.empty()) {
+        batch.range(visibleIds(),from,selected());
+        batchChanged();
+      }
+      return true;
+    }
+    // 36-key paste, single-record Delete, context commands and queued paste
+    // must never fall through from the checkbox view.
+    if (k != VK_F6 && k != VK_RETURN && k != VK_TAB && k != VK_HOME &&
+        k != VK_END && k != VK_PRIOR && k != VK_NEXT && !(ctrl && k == 'F') &&
+        !(ctrl && k >= '1' && k <= '4')) return true;
+    if (ctrl && k == VK_RETURN) return true;
+  }
   if (ctrl && GetKeyState(VK_SHIFT) < 0 && k == VK_RETURN) {
     if (policy::queueShortcut(tab, page, detail, ephemeral))
       action(58);
@@ -667,6 +759,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProc(h, m, w, l);
   switch (m) {
   case WM_TIMER:
+    if (w == 11) {
+      if (p->rangeGesture && p->rangeGesture->moving && GetCapture() == h) {
+        const int step = p->rangeGesture->scroll;
+        if (step) p->rangeTo(p->index + step);
+      } else KillTimer(h,11);
+      return 0;
+    }
     if (w == 9) {
       KillTimer(h, 9);
       p->notice.clear();
@@ -711,6 +810,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
       }
     }
+    if (hit.area == Area::row && p->tab < 3) {
+      SetFocus(h);
+      p->rangeGesture = ui::RangeGesture{p->batch, p->rows[hit.index].id,
+                                        bool(w & MK_CONTROL),bool(w & MK_SHIFT)};
+      if (p->rangeGesture->shift && !p->rangeGesture->before.anchor)
+        p->rangeGesture->before.anchor = p->selected();
+    }
     p->press = p->intent(hit);
     p->pressed = {x, y};
     p->pan = !p->page && p->detail && p->tab == 1 && y >= MulDiv(145, p->dpi, 96) &&
@@ -721,6 +827,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   }
   case WM_CANCELMODE:
   case WM_CAPTURECHANGED:
+    p->cancelRange();
     if (p->drag) {
       p->drag.reset();
       p->refresh();
@@ -746,6 +853,65 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         p->action(138);
       }
       p->refresh();
+      return 0;
+    }
+    if (p->rangeGesture) {
+      auto &g = *p->rangeGesture;
+      const int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
+      const auto motion = ui::motion(x-p->pressed.x,y-p->pressed.y,
+                   std::max(3,MulDiv(6,p->dpi,96)),p->tab,g.before.active(),
+                   g.additive || g.shift || (w & (MK_CONTROL|MK_SHIFT)));
+      if (GetCapture()!=h || (m==WM_MOUSEMOVE && !(w & MK_LBUTTON)) ||
+          (motion==ui::Motion::cancel && !g.moving)) {
+        p->cancelRange();
+        return 0;
+      }
+      if (g.moving || motion == ui::Motion::select) {
+        const int rowY = MulDiv(y,96,p->dpi)-p->grid.row(0,p->step).y;
+        const int slot = std::clamp(rowY/p->step,0,p->lines()-1);
+        const int scroll = rowY < 0 ? -1 : rowY >= p->lines()*p->step ? 1 : 0;
+        if (scroll != g.scroll) {
+          g.scroll = scroll;
+          if (scroll) SetTimer(h,11,90,nullptr); else KillTimer(h,11);
+        }
+        p->rangeTo(p->first + slot);
+        if (m == WM_LBUTTONUP) {
+          p->rangeGesture.reset();
+          KillTimer(h,11);
+          if (GetCapture() == h) ReleaseCapture();
+        }
+        return 0;
+      }
+      if (motion == ui::Motion::send) {
+        const auto start = p->press;
+        p->rangeGesture.reset();
+        ReleaseCapture();
+        if (m==WM_MOUSEMOVE && start && start->matches(p->intent(start->hit))) {
+          p->select(start->hit.index);
+          p->action(67);
+        }
+        return 0;
+      }
+      if (m==WM_LBUTTONUP) {
+        const auto hit=p->hit(MulDiv(x,96,p->dpi),MulDiv(y,96,p->dpi));
+        auto start=p->press;
+        auto click=std::move(*p->rangeGesture);
+        p->rangeGesture.reset();
+        ReleaseCapture();
+        if (!start || !start->matches(p->intent(hit)) || !IsWindowVisible(h)) return 0;
+        const auto previous=p->selected();
+        p->select(hit.index);
+        if (click.before.active() || click.additive || click.shift ||
+            (w & (MK_CONTROL|MK_SHIFT))) {
+          p->batch.enter(p->tab);
+          if (click.shift || (w & MK_SHIFT)) {
+            p->batch.range(p->visibleIds(),click.before.anchor ? click.before.anchor : previous,
+                           click.first, click.base());
+          } else p->batch.toggle(click.first);
+          p->batchChanged();
+        } else p->action(p->tab == 2 ? 5 : 1);
+        return 0;
+      }
       return 0;
     }
     if (m == WM_MOUSEMOVE && (w & MK_LBUTTON)) {
@@ -810,6 +976,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_MOUSEWHEEL:
+    if (p->rangeGesture) return 0;
     if (!p->page && p->detail && p->tab == 1) {
       p->action(GET_WHEEL_DELTA_WPARAM(w) > 0 ? 61 : 60);
       return 0;
@@ -974,6 +1141,7 @@ void Panel::form(int n, std::wstring title, std::wstring body,
   if (!keepDraft || n == ui::Workspace::result)
     ocrOrigin.clear();
   editorMenu = false;
+  if (n) batch = {};
   workspace.leave();
   page = n;
   KillTimer(hwnd, 9);
@@ -995,6 +1163,46 @@ void Panel::form(int n, std::wstring title, std::wstring body,
            (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result ? fields[2] : hwnd);
 }
 void Panel::action(int id) {
+  if (!page && !detail && tab < 3) {
+    if (id == 56 || id == 141) {
+      batch.enter(tab);
+      if (id == 141 && !loading) batch.all(visibleIds());
+      batchChanged();
+      return;
+    }
+    if (batch.active()) {
+      switch (id) {
+      case 142:
+        if (batch.confirm) batch.confirm = false; else batch.clear();
+        batchChanged();
+        return;
+      case 143:
+        batch = {};
+        batchChanged();
+        return;
+      case 144:
+        if (batch.ids.empty() || loading) { notify(L"削除する履歴を選択してください"); return; }
+        for (const auto &r : rows)
+          if (r.pinned && batch.has(r.id)) {
+            notify(L"ピン留めした項目を選択から外してください");
+            return;
+          }
+        batch.confirm = true;
+        batchChanged();
+        return;
+      case 145:
+        if (!batch.confirm) return;
+        break;
+      case 50: case 51: case 57: case 98: case 147: break;
+      default: return;
+      }
+    }
+  }
+  if (!page && !detail && tab == 0 && id == 57 && !batch.active()) {
+    action(56);
+    notify(L"まとめたいテキストを選んでください");
+    return;
+  }
   if (id == 51) {
     muting = true;
     SetWindowText(search, L"");

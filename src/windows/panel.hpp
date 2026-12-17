@@ -2,6 +2,7 @@
 #include <clipvionyx/core/store.hpp>
 #include <functional>
 #include "workspace.hpp"
+#include "batch.hpp"
 #include <clipvionyx/core/runtime_policy.hpp>
 #include <windows.h>
 namespace clipvionyx {
@@ -13,7 +14,6 @@ struct Entry {
   std::shared_ptr<Image> image;
   bool pinned = false;
   std::wstring group;
-  bool marked = false;
 };
 struct Panel {
   HWND hwnd{}, search{};
@@ -28,6 +28,16 @@ struct Panel {
   bool notices = true, autoHide = true, muting = false;
   int page = 0, focus = -1, fontSize = 15, step = 36;
   POINT pressed{};
+  ui::Batch batch;
+  std::optional<ui::RangeGesture> rangeGesture;
+  ui::Batch::Ids visibleIds() const {
+    ui::Batch::Ids out;
+    for (const auto &e : rows) out.push_back(e.id);
+    return out;
+  }
+  void cancelRange();
+  void rangeTo(int);
+  void batchChanged();
   bool pan = false;
   float zoom = 0, offsetX = 0, offsetY = 0;
   ui::Workspace workspace;
@@ -78,6 +88,8 @@ struct Panel {
     return {h, tab, page, detail, id, revision};
   }
   void invalidateTargets() {
+    cancelRange();
+    batch.confirm = false;
     ++revision;
     drag.reset();
     press.reset();

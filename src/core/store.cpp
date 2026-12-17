@@ -321,6 +321,16 @@ public:
       return 0;
     });
   }
+  Ack erase_page(Kind kind, const std::vector<Id> &ids) override {
+    return write([&] {
+      require(!ids.empty() && ids.size() <= 36);
+      for (auto id : ids) {
+        run(db, "DELETE FROM history WHERE id=? AND kind=? AND pinned=0", id, int(kind));
+        changed(id); // missing/duplicate/changed/pinned: rollback the whole set
+      }
+      return Id(ids.size());
+    });
+  }
   Ack erase(Id id) override {
     return write([&] {
       run(db, "DELETE FROM history WHERE id=?", id);

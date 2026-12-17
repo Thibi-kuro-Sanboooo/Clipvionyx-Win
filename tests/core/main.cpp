@@ -538,6 +538,33 @@ struct FakePictures final : Pictures {
 void collectionSuite(const std::string &base) {
   {
     FakePictures files;
+    const auto dir=base+"/selected";
+    CHECK(fs::create_directory(fs::path(std::u8string(dir.begin(),dir.end()))));
+    auto db = ok(open_store(dir,&files));
+    const auto a=ok(db->append(event(dib(4,1,1)))).id;
+    const auto b=ok(db->append(event(dib(8,1,1)))).id;
+    const auto text=ok(db->append(event("history"))).id;
+    const auto meta=ok(db->append(event(Files{Operation::copy,{{"X:/demo","demo"}}}))).id;
+    ok(db->pin(b,true));
+    CHECK(failed(db->erase_page(Kind::image,{a,b}),Error::missing));
+    CHECK(failed(db->erase_page(Kind::image,{a,text}),Error::missing));
+    CHECK(failed(db->erase_page(Kind::image,{a,a}),Error::missing));
+    CHECK(failed(db->erase_page(Kind::image,{}),Error::invalid));
+    CHECK(failed(db->erase_page(Kind::image,std::vector<Id>(37,a)),Error::invalid));
+    CHECK(ok(db->usage()).images==2 && files.originals.size()==2);
+    ok(db->pin(b,false));
+    files.held = true;
+    ok(db->erase_page(Kind::image,{a,b}));
+    CHECK(ok(db->usage()).images==0 && files.originals.size()==2);
+    files.held = false;
+    ok(db->erase_page(Kind::files,{meta}));
+    CHECK(ok(db->usage()).files==0 && files.originals.empty());
+    CHECK(ok(db->usage()).texts==1);
+    ok(db->erase_page(Kind::text,{text}));
+    CHECK(ok(db->usage()).texts==0);
+  }
+  {
+    FakePictures files;
     auto dir = base + "/derive";
     CHECK(fs::create_directory(fs::path(std::u8string(dir.begin(),dir.end()))));
     auto db = ok(open_store(dir, &files));

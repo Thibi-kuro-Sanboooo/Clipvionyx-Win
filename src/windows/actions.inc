@@ -2,7 +2,6 @@
 std::array<Id, 4> saved{};
 std::array<Id, 4> before{};
 std::array<std::vector<Id>, 4> pages;
-std::vector<Id> marked;
 policy::PasteQueue queue;
 struct Delivery {
   policy::PasteQueue::Request request;
@@ -22,7 +21,7 @@ void sendReserved() {
   const auto &item = *delivery;
   if (closing || !hasTray || !queue.valid(item.request) ||
       GetForegroundWindow() != p.hwnd || !item.destination.window ||
-      item.revision != p.revision || !item.clipboard ||
+      p.rangeGesture || p.batch.active() || item.revision != p.revision || !item.clipboard ||
       GetClipboardSequenceNumber() != item.clipboard ||
       GetTickCount64() >= item.deadline) {
     cancelPaste();
@@ -320,7 +319,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.4.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.5.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -328,12 +327,12 @@ void menu(int kind) {
         {L"カラー変換", L"HEX ⇄ RGB"},
         {L"テキスト加工", L"空白・改行・大文字・小文字"},
         {L"連続貼付の順序", fifo ? L"FIFO  古い順" : L"LIFO  新しい順"},
-        {L"キューに追加", L"選択したテキストを追加"},
+        {L"順送りに登録…", L"テキスト履歴を複数選択"},
         {L"次を貼付", std::to_wstring(queue.size()) + L" 件待機"},
         {L"キュー解除", L"待機中の本文を破棄"},
         {L"次の36件", L"過去の履歴"},
         {L"前の36件", L"新しい履歴"},
-        {L"複数選択を解除", std::to_wstring(marked.size()) + L" 件"},
+        {L"複数選択", L"テキスト履歴を選択する"},
         {L"監視の一時停止・再開", paused ? L"停止中" : L"監視中"},
         {L"設定", L"表示・保存・プライバシー"},
         {L"アプリを終了", L"保存後に閉じる"}};
@@ -443,15 +442,15 @@ void ocr(std::shared_ptr<Image> image, Id id) {
   p.form(ui::Workspace::reading, english ? L"文字認識  /  英語" : L"文字認識  /  日本語");
 }
 void combine(bool enqueue) {
-  if (temporary || p.tab != 0 || marked.empty()) {
-    p.notify(L"テキスト履歴を「選択 ±」で指定してください");
+  if (temporary || p.tab != 0 || p.batch.ids.empty()) {
+    p.notify(L"テキスト履歴を「複数選択」で指定してください");
     return;
   }
-  auto ids = marked;
+  auto ids = p.batch.ids;
   std::sort(ids.begin(), ids.end());
   if (!fifo)
     std::reverse(ids.begin(), ids.end());
-  if (!worker.submit([this, ids, enqueue, token = generation](Store &db) {
+  if (!worker.submit([this, ids, enqueue, token = generation, revision = p.revision](Store &db) {
         std::vector<std::wstring> values;
         size_t size = 0;
         for (auto id : ids) {
@@ -463,10 +462,12 @@ void combine(bool enqueue) {
             break;
           values.push_back(wide(*s));
         }
-        return [this, values = std::move(values), n = ids.size(), enqueue, token] {
-          if (temporary || token != generation)
+        return [this, values = std::move(values), ids, enqueue, token, revision] {
+          if (temporary || token != generation || p.revision != revision || p.rangeGesture ||
+              !p.batch.active() || p.batch.ids.size() != ids.size() ||
+              !std::all_of(ids.begin(),ids.end(),[&](Id id){ return p.batch.has(id); }))
             return;
-          if (n != values.size()) {
+          if (ids.size() != values.size()) {
             issue();
             return;
           }
@@ -537,7 +538,7 @@ void option(int i) {
               issue();
               return;
             }
-            marked.clear();
+            p.batch.clear();
             queue.clear();
             saved = {};
             before = {};
@@ -632,7 +633,7 @@ void option(int i) {
       p.muting = false;
       for (auto control : p.fields)
         SendMessage(control, EM_EMPTYUNDOBUFFER, 0, 0);
-      marked.clear();
+      p.batch.clear();
       queue.clear();
       p.tab = 0;
       status();
@@ -652,7 +653,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.4.0 Preview",
+          4, L"Clipvionyx  0.5.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -687,8 +688,12 @@ void option(int i) {
       savePrefs();
       menu(1);
     }
-    if (i == 5)
-      combine(true);
+    if (i == 5 || i == 10) {
+      if (temporary) { p.notify(L"保存済みのテキスト履歴のみ利用できます"); return; }
+      p.tab=0;
+      returnList();
+      p.action(56);
+    }
     if (i == 6)
       command(58);
     if (i == 7) {
@@ -697,10 +702,7 @@ void option(int i) {
     }
     if (i == 8 || i == 9)
       turnPage(i == 8);
-    if (i == 10) {
-      marked.clear();
-      returnList();
-    }
+
     if (i == 11) {
       p.pause();
       menu(1);
@@ -980,21 +982,50 @@ void command(int id) {
                           : L"グループ順");
     return;
   }
-  if (id == 56 && !p.rows.empty()) {
-    if (temporary || p.tab != 0) {
-      p.notify(L"複数選択は通常のテキスト履歴で利用できます");
+  if (id == 145) {
+    const auto ids = p.batch.ids;
+    if (!p.batch.confirm || p.tab != p.batch.tab || ids.empty() || p.loading ||
+        ids.size() > p.rows.size() || p.page || p.detail) return;
+    p.batch.confirm = false;
+    for (auto key : ids) {
+      auto row = std::find_if(p.rows.begin(),p.rows.end(),[&](auto &e){ return e.id == key; });
+      if (row == p.rows.end() || row->pinned || (key < 0) != temporary) {
+        p.notify(L"固定中または対象変更のため中止しました");
+        p.batchChanged();
+        return;
+      }
+    }
+    if (temporary) {
+      std::erase_if(memory, [&](auto &e){ return p.batch.has(e.first); });
+      p.batch.clear();
+      reload();
+      p.notify(L"一時履歴から削除しました");
       return;
     }
-    auto key = p.rows[p.index].id;
-    auto it = std::find(marked.begin(), marked.end(), key);
-    if (it != marked.end())
-      marked.erase(it);
-    else
-      marked.push_back(key);
-    p.rows[p.index].marked =
-        std::find(marked.begin(), marked.end(), key) != marked.end();
-    p.notify(std::to_wstring(marked.size()) + L" 件を選択");
-    p.refresh();
+    const auto tab = p.tab, token = generation;
+    if (!worker.submit([this, ids, tab, token](Store &db) {
+          const bool ok = db.erase_page(Kind(tab),ids).index() == 1;
+          return [this,ok,token] {
+            if (token == generation && !p.page && !p.detail)
+              reload();
+            if (!ok) issue();
+            else p.notify(L"選択した履歴を削除しました");
+          };
+        },true)) issue();
+    else {
+      p.batch.clear();
+      p.rows.clear();
+      p.loading = true;
+    }
+    p.batchChanged();
+    return;
+  }
+  if (id == 147) {
+    if (!queue.empty()) {
+      p.notify(L"順送りが残っています。ツールから解除してください");
+      return;
+    }
+    combine(true);
     return;
   }
   if (id == 57) {
@@ -1003,7 +1034,7 @@ void command(int id) {
   }
   if (id == 58) {
     if (queue.empty()) {
-      if (marked.empty())
+      if (p.batch.ids.empty())
         menu(1);
       else
         combine(true);

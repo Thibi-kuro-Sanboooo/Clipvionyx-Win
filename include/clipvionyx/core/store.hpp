@@ -105,6 +105,8 @@ public:
   virtual Ack pin(Id, bool) = 0;
   virtual Ack clear_history() = 0;
   virtual Ack erase(Id) = 0;
+  // One page, one kind, all or nothing. Pinned records may not be batch removed.
+  virtual Ack erase_page(Kind, const std::vector<Id> &) = 0;
   virtual Ack reused(Id, Millis utc_ms) = 0;
   virtual Result<std::vector<Snippet>> snippets(const Query &) = 0;
   virtual Ack save(const Snippet &) = 0;

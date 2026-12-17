@@ -1,4 +1,4 @@
-Clipvionyx v0.4.0 Preview  |  Windows x64
+Clipvionyx v0.5.0 Preview  |  Windows x64
 
 書き込み可能なローカルフォルダーに ZIP 全体を展開し、Clipvionyx.exe を起動します。
 通常は起動時から監視します。履歴・画像・設定・バックアップは平文です。

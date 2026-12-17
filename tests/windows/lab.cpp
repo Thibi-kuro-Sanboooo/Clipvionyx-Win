@@ -152,6 +152,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
       return 10;
     if (p.rows.size() != 36)
       return 13;
+    // Synthetic Win32 input through the real window, no OS clipboard writes.
+    // No requirement for a visible interactive desktop on the build machine.
+    for (int type : {0,1,2}) {
+      p.tab = type;
+      p.reload();
+      p.action(56);
+      if (!p.batch.active()) return 24;
+      p.key(VK_SPACE);
+      if (!p.batch.has(p.selected()) || p.batch.ids.size()!=1) return 25;
+      p.key(VK_RETURN);
+      if (!p.batch.ids.empty()) return 26;
+      p.action(141);
+      if (p.batch.ids.size()!=36) return 27;
+      p.key(VK_DELETE);
+      if (!p.batch.confirm) return 28;
+      p.key(VK_ESCAPE);
+      if (!p.batch.active() || p.batch.confirm || p.batch.ids.size()!=36) return 29;
+      p.key(VK_ESCAPE);
+      if (p.batch.active()) return 30;
+    }
+    p.tab=1;
+    p.reload();
     SetWindowText(p.search, L"該当なし");
     if (!p.rows.empty())
       return 11;

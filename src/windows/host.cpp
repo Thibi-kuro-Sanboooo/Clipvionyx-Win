@@ -179,6 +179,7 @@ public:
     GetWindowText(p.search, q, 257);
     int token = ++generation, tab = p.tab;
     p.invalidateTargets();
+    if (p.batch.tab != p.tab) p.batch = {};
     p.rows.clear();
     p.reset();
     p.detail = false;
@@ -200,6 +201,7 @@ public:
         if (row.title.find(q) != std::wstring::npos)
           p.rows.push_back(row);
       }
+      p.batch.reconcile(p.visibleIds());
       p.select(0);
       return;
     }
@@ -265,12 +267,10 @@ public:
             for (int i = 0; i < int(entries.size()); ++i) {
               if (entries[i].id == saved[p.tab])
                 pos = i;
-              entries[i].marked =
-                  p.tab == 0 && std::find(marked.begin(), marked.end(),
-                                          entries[i].id) != marked.end();
             }
             p.invalidateTargets();
             p.rows = std::move(entries);
+            p.batch.reconcile(p.visibleIds());
             p.select(pos);
             loadOne();
           };
@@ -336,6 +336,7 @@ public:
     ++generation;
     cancelPaste();
     p.invalidateTargets();
+    p.batch = {};
     if (p.page == ui::Workspace::reading)
       p.form(0, L"");
     ShowWindow(p.hwnd, SW_HIDE);
@@ -428,7 +429,7 @@ public:
         issue();
       return;
     }
-    if (!worker.submit([this, entry, token, tab, mode](Store &db) {
+    if (!worker.submit([this, entry, token, tab, mode, rev = p.revision](Store &db) {
           auto payload = std::make_shared<Payload>();
           bool ok = tab == 3;
           if (ok)
@@ -440,9 +441,9 @@ public:
               ok = true;
             }
           }
-          return [this, entry, token, mode, ok, payload] {
-            if (token != generation || p.page || p.detail ||
-                p.selected() != entry.id)
+          return [this, entry, token, mode, ok, payload, rev] {
+            if (token != generation || rev != p.revision || p.batch.active() ||
+                p.rangeGesture || p.page || p.detail || p.selected() != entry.id)
               return;
             if (!ok) {
               issue();
@@ -550,7 +551,7 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
     }
     POINT c = pt;
     ScreenToClient(h, &c);
-    if (app.p.page || app.p.detail || app.p.rows.empty())
+    if (app.p.page || app.p.detail || app.p.batch.active() || app.p.rangeGesture || app.p.rows.empty())
       return 0;
     auto hit = l == -1 ? policy::Hit{policy::Area::row, app.p.index}
                        : app.p.hit(MulDiv(c.x, 96, app.p.dpi), MulDiv(c.y, 96, app.p.dpi));
@@ -700,6 +701,7 @@ int start() {
   p.command = [&](int id) {
     try {
       if (id == 98) {
+        p.batch.clear();
         if (!GetWindowTextLength(p.search)) {
           app.sourceFilter.clear();
           app.minChars = 0;
