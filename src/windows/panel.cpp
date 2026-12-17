@@ -464,10 +464,11 @@ bool Panel::render(HDC dc, int w, int h) {
     if (batch.active()) {
       if (batch.confirm) {
         const auto caption = std::to_wstring(batch.ids.size()) + L" 件の履歴を削除";
-        bar(0, {{142,L"取り消す"},{145,caption.c_str()}});
+        // A second click at the original delete prompt must not commit.
+        bar(1, {{142,L"取り消す"},{145,caption.c_str()}});
         label(tab == 2 ? L"ファイル本体は削除されません" :
                          L"削除すると元に戻せません。対象を確認してください",
-              16,barY+37,grid.content(),31,14,colors.warn,true,true);
+              16,barY,grid.content(),31,14,colors.warn,true,true);
       } else {
         bar(0, {{141,L"すべて選択"},{142,L"全解除"},{144,L"選択を削除…"},{143,L"選択終了"}});
         if (tab == 0 && !ephemeral)

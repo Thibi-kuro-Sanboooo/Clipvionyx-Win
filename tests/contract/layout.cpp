@@ -40,6 +40,8 @@ bool validate(Layout g, int step) {
             (i && !separate(b, g.action(i-1,count,tier))))
           return false;
       }
+  // Confirmation must not appear on the same mouse location as the first click.
+  if (!separate(g.action(2,4,0),g.action(1,2,1))) return false;
   for (int page : {2,3,4,5,7,8,9}) {
     auto b = g.field(page,2);
     if (!inside(b) || b.y+b.h > g.bar() - 12 || b.h < 165)

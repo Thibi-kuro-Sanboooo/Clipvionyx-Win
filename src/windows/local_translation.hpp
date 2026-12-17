@@ -162,9 +162,9 @@ inline Result translate(View original) {
     auto ja=blocked ? std::wstring{} : sentence(key);
     // In OCR a negative command may wrap just before a verb. Abstain rather
     // than translate a standalone second line as an affirmative command.
-    blocked = key==L"never" || key.ends_with(L" never") || key==L"not" ||
-              key.ends_with(L" not") || key.ends_with(L"n't") || key.ends_with(L"cannot") ||
-              key.ends_with(L"unable to") || key.ends_with(L"failed to");
+    // Unknown fragments can include arbitrarily long conditions or negations.
+    // Do not resume midway through the wrapped text; wait for punctuation.
+    blocked = ja.empty() || key==L"no";
     if (ja.empty()) {
       ++out.unknown;
       out.text+=src;
@@ -181,6 +181,7 @@ inline Result translate(View original) {
     if (ch!=L'\r' && ch!=L'\n' && !(point && (i+1==original.size() ||
          View(L" \t\r\n").find(original[i+1])!=View::npos))) continue;
     const auto converted=token(original.substr(start,i-start));
+    if (point) blocked=false;
     out.text+= converted && point ? (ch==L'.'? L'。' : ch==L'!'?L'！':L'？') : ch;
     start=i+1;
   }

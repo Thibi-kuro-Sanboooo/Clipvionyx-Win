@@ -19,9 +19,13 @@ int main() {
   if (mixed.translated!=1 || mixed.unknown!=2 ||
       mixed.text!=L"アクセスが拒否されました。\r\n日本語 123\r\nhttps://example.org/A?b=3") return 2;
   for (auto s : {L"",L"免責事項",L"You should never delete your backup.",
-                 L"never save file",L"Do not\r\nDelete file.",L"Do not\nOpen the folder.", L"Do not open file unless you are sure.",L"☂"})
+                 L"never save file",L"Please do not under any circumstances\nDelete file.",
+                 L"Do not\nunder any circumstances\nOpen the folder.",L"Do not\r\nDelete file.",L"Do not\nOpen the folder.", L"Do not open file unless you are sure.",L"☂"})
     if (!translate(s).text.empty()) return 3;
   if (!translate(std::wstring(32769,L'X')).tooLong) return 4;
+  auto wrapped=translate(L"Error.\nPlease never try to\nDelete your backup.\nPlease try again.");
+  if (wrapped.text!=L"エラー。\nPlease never try to\nDelete your backup.\nもう一度お試しください。" ||
+      wrapped.unknown!=2 || wrapped.translated!=2) return 5;
   std::cout << "local OCR phrase translation contract verified\n";
 }
 
