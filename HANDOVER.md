@@ -1,4 +1,6 @@
 # HANDOVER — Clipvionyx-Win
+
+[第6回の製品コミット・完全BuildKit／ソース・SHA-256・独立検証記録](docs/VERIFICATION-0.8.0.md)。製品ソース: 9485f4ad7c256197f1df6bc1e3bbebf9db84caca。Windows実行未確認。
 ## v0.8.0 Preview / 第6回
 管理指示 a86b856371ff671bc61a9fffbc1925409f1598ca、引継起点4b9c2664a0db858743a20cd98f9e97f32150cef0。前回配布6aed7f7bb3d67535348a32d49818795cbd695f93以降は検証・引き継ぎ文書のみ。CLIP-012と履歴のカレンダーからの日付検索。実機の受入判定、正式Stableは行わない。
 
