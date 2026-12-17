@@ -1,5 +1,6 @@
 # HANDOVER — Clipvionyx-Win
 ## v0.6.0 Preview（2026-12-17）
+- [対応コミット・配布物・検証記録](docs/VERIFICATION-0.6.0.md)：fbb01e475893f22163e3143001c7c404b0e11e08、BuildKit 3,274,239 bytes、SHA-256 b524fe82cd60ffa24f6ba8a2ac7481c84e235d123ee5891579cb80d8ad62c1c7。新規展開後Linux 13/13、MinGW構文9単位。Windowsのビルド・実機受入は未確認。
 - 開発枝 dots/clip-r4-20261217、起点 dots/clip-r3-20261217 @ 95177335e563fbdbee802dc8b2bc8cddfeca238f。前回配布ソース e11bbf1fc5213ffb58d46ae8a9c431a73483c71e と前回BuildKitを照合。前回の実機EXEとの一致は未確認。
 - 指示書 management/next-instruction-20261217 @ 7224310586f39b50f1264dba04d4a2c169075ebd の0.5.0追補、共通規格 a2678221fadcebed21ae1ef2a77f2f9c8d2c3407 を参照。開始時の予定：表示順の連結コピーを優先、2件比較と翻訳方式・Paco調査、旧版非依存の検証。
 - CLIP-010：通常テキストの正逆順コピー。CLIP-011の一部：読み取り専用の行比較。src/windows/text_batch.hpp に非UI処理、panel.cpp に実際の操作、actions.inc に要求・応答時の判定。CLIP-009のチェック操作と通常の即コピーを保護。
