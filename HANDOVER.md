@@ -5,6 +5,8 @@
 - OCRでは短い英語UIの対応表現のみ端末内で訳し、原文・訳・両方を個別にコピー可能。任意文章や全言語には非対応。保存上限は項目ごとに入力、容量単位と0の意味を確認してから適用。
 - 独立したBuildKitを優先的に検査。Windowsのビルド、画像編集、OCR、ドラッグ、操作感、DPI・外観は未検証。次は [試験計画](docs/TEST-PLAN.md) と [比較・保留事項](docs/PACO-REVIEW-0.5.0.md) を参照。署名済みバイナリ、Stable、正式Releaseではない。旧版上書きや外部翻訳APIの追加をしない。
 
+- [検証記録](docs/VERIFICATION-0.5.0.md): 配布ソース e11bbf1fc5213ffb58d46ae8a9c431a73483c71e。BuildKit 3,259,885 bytes / SHA-256 2c6335a5036c4b19d118c1ff3ad40b892ee8336bb8a0b903fd762f6cb2028889。新規展開した内容で Linux CTest 11/11、MinGW 構文検査 8単位。Windows実行は未確認。
+
 ## v0.4.0 Preview（2026-12-17）
 - 開発枝 dots/clip-next-20261217、基準 61cdf587、OCRチェックポイント d7e14f3。共通開発規格は AI-Development-Bridge 2cc11400f6021d6d24e76849ccf749aa978c6902（AGENTS 3.24、COLLABORATION 1.10、Chat Continuity 1.0、Windows UI 2.3、UI-UX 1.6）。既存のネイティブ基盤・従来のビルド方式・ポータブル保存・デザインを維持。
 - 認識中は専用画面、完了は原文と訳文を分離。キャンセルと失敗で認識中表示や以前の結果を残さない。訳文は端末内の手入力・貼付のみ。原文加工を経由しても訳文とUndoを保持。自動翻訳や外部通信を追加していない。
