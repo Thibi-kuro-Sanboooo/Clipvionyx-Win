@@ -213,6 +213,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
         !draw(p,96,L"comparison-")) return 41;
     p.form(4,L"編集",L"入力");
     if (GetWindowLongPtr(p.fields[2],GWL_STYLE)&ES_READONLY) return 42;
+    for (int dpi : {96,120,144,192}) {
+      p.dark=dpi==96 || dpi==144;
+      p.form(ui::Workspace::shortcut,L"呼び出しキーを変更",L"",L"Ctrl+Alt+Shift+F11");
+      if (p.field(0)!=L"Ctrl+Alt+Shift+F11" || !draw(p,dpi,L"shortcut-")) return 43;
+      p.form(ui::Workspace::consent,L"画像の文字を自動で検索登録");
+      if (!draw(p,dpi,L"ocr-consent-")) return 44;
+      auto b=p.grid.action(1,2,0);
+      if (p.hit(b.x+b.w/2,b.y+12)!=policy::Hit{policy::Area::button,91}) return 45;
+      auto trigger=p.grid.option(1);
+      if (p.hit(trigger.x+10,trigger.y+10)==policy::Hit{policy::Area::button,91}) return 46;
+    }
     p.form(0,L"");
     p.tab=1;
     p.reload();

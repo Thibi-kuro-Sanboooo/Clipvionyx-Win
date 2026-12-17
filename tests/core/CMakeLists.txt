@@ -1,6 +1,6 @@
 add_executable(core_test main.cpp)
 target_link_libraries(core_test PRIVATE clip_core clip_sqlite)
-foreach(suite functional scale extras faults policy collection text_batch)
+foreach(suite functional scale extras faults policy collection text_batch ocr_index)
   add_test(NAME core_${suite} COMMAND core_test ${suite})
 endforeach()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

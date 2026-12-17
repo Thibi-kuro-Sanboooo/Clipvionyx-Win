@@ -52,7 +52,7 @@ public:
 // Only unstarted searches may be superseded. Never evict explicit actions.
 // Ownership and locking are external (single Store worker).
 template <typename Job> class WorkLane {
-  std::deque<Job> writes, reads;
+  std::deque<Job> writes, reads, maintenance;
   std::optional<Job> search;
 public:
   bool submit(Job job, bool write) {
@@ -62,16 +62,22 @@ public:
     q.push_back(std::move(job));
     return true;
   }
+  // Indexing must not consume queue capacity for saves or user actions.
+  bool defer(Job job) {
+    if (maintenance.size()>=4) return false;
+    maintenance.push_back(std::move(job));
+    return true;
+  }
   void latest(Job job) { search = std::move(job); }
   bool writable() const { return !writes.empty(); }
-  bool ready() const { return writable() || search || !reads.empty(); }
+  bool ready() const { return writable() || search || !reads.empty() || !maintenance.empty(); }
   Job take() {
     if (writes.empty() && search) {
       Job job = std::move(*search);
       search.reset();
       return job;
     }
-    auto &q = writable() ? writes : reads;
+    auto &q = writable() ? writes : !reads.empty() ? reads : maintenance;
     auto job = std::move(q.front());
     q.pop_front();
     return job;

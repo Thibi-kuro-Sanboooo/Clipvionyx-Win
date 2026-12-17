@@ -1,4 +1,6 @@
 #include "../../src/windows/text_batch.hpp"
+#include <clipvionyx/core/ocr_index.hpp>
+#include <future>
 #include "../../src/core/assets.hpp"
 #include <clipvionyx/core/runtime_policy.hpp>
 #include "../../src/core/processing.hpp"
@@ -133,6 +135,7 @@ void extras(const std::string &);
 void faults(const std::string &);
 void policySuite(const std::string &);
 void collectionSuite(const std::string &);
+void ocrSuite(const std::string &);
 void recovery(const std::string &);
 void textBatchSuite(const std::string &dir) {
   using namespace clipvionyx::ui;
@@ -183,6 +186,8 @@ int main(int argc, char **argv) {
       functional(path(dir));
     else if (suite == "policy")
       policySuite(path(dir));
+    else if (suite == "ocr_index")
+      ocrSuite(path(dir));
     else if (suite == "collection")
       collectionSuite(path(dir));
     else if (suite == "extras")
@@ -527,7 +532,18 @@ void policySuite(const std::string &dir) {
     CHECK(directKey(keys[i], true, false, 36) == -1);
     CHECK(directKey(keys[i], false, false, i) == -1);
   }
+  // Enable while a notification for the existing clipboard is still pending.
+  CaptureSession history, gate;
+  history.reset(Storage::history,21);
+  gate.reset(Storage::history,22);
+  CHECK(history.observe(22) && !gate.observe(22));
+  CHECK(history.finish(*history.pending(),22)==Storage::history);
+  CHECK(history.observe(23) && gate.observe(23));
+  gate.reset(Storage::history,0);
+  CHECK(!gate.observe(0) && !gate.observe(24) && !gate.observe(24) && gate.observe(25));
   WorkLane<int> jobs;
+  for(int i=0;i<4;++i) CHECK(jobs.defer(400+i));
+  CHECK(!jobs.defer(404));
   for (int i = 0; i < 8; ++i)
     CHECK(jobs.submit(i, false));
   for (int i = 10; i < 200; ++i)
@@ -536,6 +552,7 @@ void policySuite(const std::string &dir) {
   CHECK(jobs.submit(300, true) && jobs.take() == 300 && jobs.take() == 199);
   for (int i = 0; i < 8; ++i)
     CHECK(jobs.take() == i);
+  for(int i=0;i<4;++i) CHECK(jobs.take()==400+i);
   CHECK(!jobs.ready());
 
   PasteQueue q;
@@ -654,4 +671,137 @@ void collectionSuite(const std::string &base) {
       ok(db->append(event("cleanup tick")));
     CHECK(files.originals.empty());
   }
+}
+
+// Production queue and SQLite; no OCR service, real clipboard or files from a user.
+void ocrSuite(const std::string &dir) {
+  using namespace policy;
+  using namespace std::chrono_literals;
+  FakePictures files;
+  auto db = ok(open_store(dir,&files));
+  auto source = std::make_shared<Event>(event(dib(8,1,1)));
+  source->origin = Origin::clipboard;
+  auto initial = ok(db->append(*source)).id;
+  auto matches = [&](std::string needle) {
+    return ok(db->list(Kind::image,{needle}));
+  };
+  std::promise<void> entered, release;
+  auto gate = release.get_future().share();
+  std::promise<IndexedText> delivered;
+  auto result = delivered.get_future();
+  std::atomic_int calls{};
+  OcrIndex index([&](const Image &im,bool en) -> std::string {
+    if (++calls==1) {
+      entered.set_value();
+      gate.wait_for(120s); // FULL flush on a slow test disk can be slow.
+      return "撤回済";
+    }
+    if (im.bytes[40]==17) throw Failure{Error::unsupported};
+    if (im.bytes[40]==18) return "";
+    if (im.bytes[40]==19) return std::string(65537,'A');
+    return en ? "合成Invoice 120" : "wrong language";
+  }, [&](IndexedText item) { delivered.set_value(std::move(item)); return true; });
+  // Unblock the worker even if a following assertion throws.
+  struct Signal {
+    std::promise<void> &p;
+    bool sent=false;
+    void open() { if (!sent) { p.set_value(); sent=true; } }
+    ~Signal() { open(); }
+  } signal{release};
+  CHECK(!index.capture() && !index.offer({},initial,source));
+  index.reset(true,false);
+  auto token=index.capture();
+  CHECK(!index.offer({},initial,source)); // pre-activation capture, later retry
+  CHECK(!index.offer(token,-1,source));   // RAM rows
+  CHECK(!index.offer(token,0,source));    // failed append
+  auto other=std::make_shared<Event>(event(dib(1,1,1)));
+  CHECK(!index.offer(token,initial,other)); // edits
+  other->origin=Origin::clipboard;
+  other->source.clear();
+  CHECK(!index.offer(token,initial,other));
+  other->source="demo";
+  other->sequence=0;
+  CHECK(!index.offer(token,initial,other));
+  other->sequence=5;
+  std::get<Image>(other->payload).width=9000001;
+  CHECK(!index.offer(token,initial,other));
+  other->payload=std::string("ignored");
+  CHECK(!index.offer(token,initial,other));
+  CHECK(index.offer(token,initial,source));
+  CHECK(entered.get_future().wait_for(5s)==std::future_status::ready);
+  {
+    auto large=std::make_shared<Event>(*source);
+    std::get<Image>(large->payload).bytes.resize(OcrIndex::maxBytes+1);
+    CHECK(!index.offer(token,initial,large));
+  }
+  auto start=Clock::now();
+  for (int i=1;i<=503;++i) {
+    auto capture=std::make_shared<Event>(*source);
+    capture->sequence=i;
+    auto id=ok(db->append(*capture)).id;
+    CHECK(index.offer(token,id,capture)==(i<=3));
+  }
+  CHECK(token->skipped==504 && ok(db->usage()).images==504);
+  std::cout<<"503 synthetic appends during blocked recognition; 3 waiting, 500 skipped OCR; "
+           <<std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count()
+           <<" ms\n";
+  index.reset(false,false);
+  CHECK(!token->valid && !index.offer(token,initial,source));
+  index.reset(true,true);
+  auto next=index.capture();
+  CHECK(!index.offer(token,initial,source));
+  signal.open();
+  for (int i=17;i<=20;++i) {
+    auto capture=std::make_shared<Event>(*source);
+    capture->payload=dib(i,1,1);
+    auto id=ok(db->append(*capture)).id;
+    auto until=Clock::now()+5s;
+    while (i==20 && calls<2 && Clock::now()<until) std::this_thread::yield();
+    CHECK(index.offer(next,id,capture));
+  }
+  CHECK(result.wait_for(5s)==std::future_status::ready);
+  auto entry=result.get();
+  CHECK(calls==5 && next->failed==1 && next->skipped==2);
+  CHECK(entry.id==508 && entry.text=="合成Invoice 120");
+  CHECK(matches("合成Invoice").empty());
+  auto originals=files.originals;
+  entry.commit(*db);
+  CHECK(matches("合成Invoice").at(0).id==entry.id && next->saved==1);
+  CHECK(matches("撤回済").empty());
+  const auto manual=ok(db->append(*source)).id;
+  ok(db->annotate(manual,"手動優先"));
+  IndexedText{next,manual,"late",{}}.commit(*db);
+  CHECK(matches("手動優先").at(0).id==manual && matches("late").empty());
+  ok(db->annotate(entry.id,"DIB"));
+  index.preferManual(entry.id);
+  entry.commit(*db);
+  CHECK(matches("合成Invoice").empty() && next->saved==1);
+  IndexedText{next,initial,"検索対象",{}}.commit(*db);
+  CHECK(failed(db->annotateCaptured(initial,"repeat"),Error::missing));
+  CHECK(failed(db->annotateCaptured(initial,""),Error::invalid));
+  CHECK(failed(db->annotateCaptured(initial,std::string("x\0y",3)),Error::invalid));
+  auto edited=ok(db->append(event(dib(8,1,1)))).id;
+  CHECK(failed(db->annotateCaptured(edited,"edit"),Error::missing));
+  ok(db->erase(edited));
+  IndexedText{next,edited,"removed",{}}.commit(*db);
+  CHECK(matches("removed").empty());
+  // The old row was eligible. A later row holding the SAME bytes is not
+  // entitled to the erased row's pending OCR. This is not a format mismatch.
+  const auto erased=ok(db->append(*source)).id;
+  IndexedText delayed{next,erased,"must not return",{}};
+  ok(db->erase(erased));
+  const auto replacement=ok(db->append(*source)).id;
+  CHECK(replacement>erased);
+  delayed.commit(*db);
+  CHECK(matches("must not return").empty() && failed(db->read(erased),Error::missing));
+  CHECK(std::get<Image>(ok(db->read(replacement)).payload).bytes==dib(8,1,1).bytes);
+  ok(db->erase(replacement));
+  index.reset(false,false);
+  IndexedText{next,2,"too late",{}}.commit(*db);
+  CHECK(matches("too late").empty());
+  db.reset();
+  db=ok(open_store(dir,&files));
+  CHECK(matches("検索対象").at(0).id==initial && files.originals==originals);
+  CHECK(std::get<Image>(ok(db->read(initial)).payload).bytes==dib(8,1,1).bytes);
+  CHECK(ok(db->usage()).images==509);
 }

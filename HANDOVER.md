@@ -1,4 +1,9 @@
 # HANDOVER — Clipvionyx-Win
+## v0.7.0 Preview（2026-12-17）
+- 作業枝 dots/clip-r5-20261217。前回配布ソース fbb01e475893f22163e3143001c7c404b0e11e08、その文書追記 b5e9ab7a2801b0c8129746a9dc7457b8b3828fd8 を基準に継承。管理枝の 7224310586f39b50f1264dba04d4a2c169075ebd は0.5.0追補。連結・差分は既存機能で、重複実装しない。
+- 新規画像だけの任意 OCR、画像検索の抜粋、登録競合に備えた呼び出しキー変更を実装。[機能別の状態](docs/STATUS.md)、[設計意図](docs/DESIGN-INTENT.md)、[比較](docs/PACO-REVIEW-0.7.0.md)、[実機受入](docs/TEST-PLAN.md)を参照。
+- 実機確認用 BuildKit 候補。旧版・利用者の実履歴・追加翻訳モデルは不要。Windows 実ビルド、OCR、負荷・実画面は未確認。次は隔離環境の受入、画像定型の整理と日付検索の設計。一般翻訳エンジンや配布方法は変更しない。
+
 ## v0.6.0 Preview（2026-12-17）
 - [対応コミット・配布物・検証記録](docs/VERIFICATION-0.6.0.md)：fbb01e475893f22163e3143001c7c404b0e11e08、BuildKit 3,274,239 bytes、SHA-256 b524fe82cd60ffa24f6ba8a2ac7481c84e235d123ee5891579cb80d8ad62c1c7。新規展開後Linux 13/13、MinGW構文9単位。Windowsのビルド・実機受入は未確認。
 - 開発枝 dots/clip-r4-20261217、起点 dots/clip-r3-20261217 @ 95177335e563fbdbee802dc8b2bc8cddfeca238f。前回配布ソース e11bbf1fc5213ffb58d46ae8a9c431a73483c71e と前回BuildKitを照合。前回の実機EXEとの一致は未確認。

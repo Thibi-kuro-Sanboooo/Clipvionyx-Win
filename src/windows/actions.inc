@@ -58,9 +58,11 @@ void sendReserved() {
 }
 std::deque<std::pair<Id, Event>> memory;
 Id nextLocal = -1, editing = 0, activePicture = 0;
+bool autoOcr = false;
 bool temporary = false, pinnedOnly = false, english = false, fifo = true,
      selecting = false;
-int order = 0, keyChoice = 0, editOption = 0, toolPage = 0;
+ui::Binding summon;
+int order = 0, editOption = 0, toolPage = 0;
 Limits limits;
 std::shared_ptr<Image> working;
 bool edited = false;
@@ -264,8 +266,8 @@ fs::path root() { return library->dir.parent_path(); }
 void savePrefs() {
   std::ostringstream out;
   out << p.dark << " " << p.fontSize << " " << p.step << " " << p.notices << " "
-      << p.autoHide << " " << english << " " << order << " " << keyChoice << " "
-      << fifo << " " << p.copyKeys;
+      << p.autoHide << " " << english << " " << order << " " << summon.value.legacy() << " "
+      << fifo << " " << p.copyKeys << " " << ui::Extensions{summon.value, autoOcr}.save();
   auto value = out.str();
   atomic_save(root() / "preferences.txt", Bytes(value.begin(), value.end()),
               true);
@@ -276,6 +278,7 @@ void prefs() {
     return;
   auto data = load_file(path);
   std::istringstream in(std::string(data.begin(), data.end()));
+  int keyChoice = 0;
   in >> p.dark >> p.fontSize >> p.step >> p.notices >> p.autoHide >> english >>
       order >> keyChoice >> fifo;
   detail::require(bool(in) && p.fontSize >= 13 && p.fontSize <= 18 &&
@@ -284,12 +287,39 @@ void prefs() {
   in >> std::ws;
   if (!in.eof())
     detail::require(bool(in >> p.copyKeys));
+  // Old settings and malformed optional fields cannot opt into indexing.
+  auto extension = ui::Extensions::load(in,keyChoice);
+  summon.value=extension.call;
+  autoOcr=extension.autoIndex;
 }
-bool hotkey(int n) {
-  return RegisterHotKey(p.hwnd, 1,
-                        MOD_CONTROL | (n == 1 ? MOD_SHIFT : MOD_ALT) |
-                            MOD_NOREPEAT,
-                        n == 2 ? 'B' : 'V') != FALSE;
+bool bind(int id, ui::Shortcut key) {
+  return RegisterHotKey(p.hwnd,id,key.mods|MOD_NOREPEAT,key.key)!=FALSE;
+}
+void chooseShortcut(int id) {
+  if (id==90) { menu(0); return; }
+  if (id==92) {
+    SetWindowText(p.fields[0],L"Ctrl+Alt+V");
+    SetFocus(p.fields[0]);
+    return;
+  }
+  if (id!=91) return;
+  auto key = ui::Shortcut::parse(utf8(p.field(0)));
+  if (!key) p.heading=L"入力例：Ctrl+Alt+V";
+  else if (!hasTray) p.heading=L"トレイ登録後に変更できます";
+  else {
+    auto result=summon.change(*key,
+        [this](int slot,ui::Shortcut k){return bind(slot,k);},
+        [this]{savePrefs();},
+        [this](int slot){return UnregisterHotKey(p.hwnd,slot)!=FALSE;});
+    if (result==ui::Switch::ready) { menu(0); return; }
+    if (result==ui::Switch::busy) p.heading=L"登録できません：別の組合せを指定";
+    if (result==ui::Switch::saveFailure) p.heading=L"保存失敗：変更していません";
+    if (result==ui::Switch::savedReleaseFailed) p.heading=L"保存済：旧キー解除には再起動";
+    if (result==ui::Switch::rollbackReleaseFailed) p.heading=L"保存失敗：仮キー解除には再起動";
+    if (result==ui::Switch::blocked) p.heading=L"キー解除失敗：再起動してください";
+  }
+  p.refresh();
+  SetFocus(p.fields[0]);
 }
 void returnList() {
   clearEdit();
@@ -305,21 +335,19 @@ void menu(int kind) {
         {L"文字サイズ", std::to_wstring(p.fontSize) + L" DIP"},
         {L"表示密度", std::to_wstring(p.step) + L" DIP / 行"},
         {L"外側クリックで格納", p.autoHide ? L"オン" : L"オフ"},
-        {L"呼び出しキー",
-         std::array<std::wstring, 3>{L"Ctrl + Alt + V", L"Ctrl + Shift + V",
-                                     L"Ctrl + Alt + B"}[keyChoice]},
+        {L"呼び出しキー", (summon.active ? L"" : L"未登録 / ") + wide(summon.value.name())},
         {L"操作通知", p.notices ? L"3 秒" : L"オフ"},
         {L"保存上限と期間", L"件数・画像容量・日数"},
         {L"監視除外アプリ", std::to_wstring(excluded.size()) + L" 件"},
         {L"プライバシー",
          temporary ? L"一時履歴を破棄して戻る" : L"一時履歴に切替（RAM）"},
-        {L"OCR 言語",
+        {L"OCR と画像検索",
          std::wstring(english ? L"英語" : L"日本語") +
-             (ocrAvailable(english) ? L"  /  利用可" : L"  /  言語が必要")},
+             (autoOcr ? L"  /  自動オン" : L"  /  自動オフ")},
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.6.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.7.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -442,8 +470,10 @@ void ocr(std::shared_ptr<Image> image, Id id, bool preferEnglish = false) {
             SendMessage(p.fields[3], EM_EMPTYUNDOBUFFER, 0, 0);
           }
           p.refresh();
-          if (indexOriginal && !temporary && id == p.selected() && id == activePicture &&
-              !worker.submit([this, id, text = utf8(result)](Store &db) {
+          if (!indexOriginal || temporary || id != p.selected() || id != activePicture)
+            return;
+          indexer.preferManual(id);
+          if (!worker.submit([this, id, text = utf8(result)](Store &db) {
                 auto r = db.annotate(id, text);
                 return [this, ok = r.index() == 1] {
                   if (!ok)
@@ -581,7 +611,67 @@ void turnPage(bool next) {
   returnList();
 }
 Limits pendingLimits;
+void showOcrSettings() {
+  toolPage = 13; // 12 belongs to the canvas export menu
+  auto token = indexer.capture();
+  std::wstring note = token ? L"登録 " + std::to_wstring(token->saved.load()) +
+      L" / 省略 " + std::to_wstring(token->skipped.load()) +
+      L" / 失敗 " + std::to_wstring(token->failed.load()) :
+      autoOcr ? L"監視停止中または一時履歴" : L"手動認識のみ";
+  p.options = {
+      {L"認識言語を切替", std::wstring(english ? L"英語" : L"日本語") +
+               (ocrAvailable(english) ? L" / 言語あり" : L" / OCR 利用不可")},
+      {autoOcr ? L"自動 OCR を停止" : L"自動 OCR を設定…",
+       autoOcr ? L"保存済みの文字は保持" : L"既定オフ / 新しい画像のみ"},
+      {L"画像内の文字を検索", L"画像タブの検索欄へ"},
+      {L"今の集計を更新", note},
+      {L"設定へ戻る", L"テーマ・操作・保存"}};
+  p.form(6,L"OCR と画像検索");
+}
+void updateOcr(bool enable, bool en) {
+  const bool wasAuto = autoOcr, wasEnglish = english;
+  autoOcr = enable;
+  english = en;
+  try { savePrefs(); }
+  catch (...) {
+    autoOcr = wasAuto && enable;
+    english = wasEnglish;
+    if (!enable && wasAuto) {
+      resetIndex(GetClipboardSequenceNumber());
+      showOcrSettings();
+      p.heading = L"今回のみ停止：保存に失敗しました";
+    } else p.heading = L"保存失敗：変更していません";
+    p.refresh(); return;
+  }
+  // Cancel queued/late OCR work. Do not cancel pending clipboard captures.
+  resetIndex(GetClipboardSequenceNumber());
+  showOcrSettings();
+}
 void option(int i) {
+  if (toolPage == 13) {
+    if (i == 0) {
+      if (autoOcr && !ocrAvailable(!english)) {
+        p.heading = L"変更先の OCR 言語が必要です";
+        p.refresh(); return;
+      }
+      updateOcr(autoOcr,!english);
+    } else if (i == 1) {
+      if (autoOcr) { updateOcr(false,english); return; }
+      if (temporary || paused || !ocrAvailable(english)) {
+        p.heading = L"通常の監視と対応 OCR が必要です";
+        p.refresh(); return;
+      }
+      p.form(ui::Workspace::consent,L"画像の文字を自動で検索登録");
+    } else if (i == 2) {
+      if (temporary) {p.heading=L"一時履歴は検索登録の対象外です"; p.refresh(); return;}
+      p.tab=1; before[1]=0; pages[1].clear(); pinnedOnly=false;
+      period=0; sourceFilter.clear(); minChars=0;
+      p.muting=true; SetWindowText(p.search,L""); p.muting=false;
+      returnList(); SetFocus(p.search);
+    } else if (i == 3) showOcrSettings();
+    else if (i == 4) menu(0);
+    return;
+  }
   if (toolPage == 9) {
     if (i>1) return;
     menu(0);
@@ -664,19 +754,10 @@ void option(int i) {
     case 3:
       p.autoHide = !p.autoHide;
       break;
-    case 4: {
-      int next = (keyChoice + 1) % 3;
-      if (hasTray) {
-        UnregisterHotKey(p.hwnd, 1);
-        if (!hotkey(next)) {
-          hotkey(keyChoice);
-          p.notify(L"キーが競合しています");
-          return;
-        }
-      }
-      keyChoice = next;
-      break;
-    }
+    case 4:
+      p.form(ui::Workspace::shortcut,L"呼び出しキーを変更",L"",wide(summon.value.name()));
+      SendMessage(p.fields[0],EM_SETSEL,0,-1);
+      return;
     case 5:
       p.notices = !p.notices;
       break;
@@ -712,8 +793,8 @@ void option(int i) {
       returnList();
       return;
     case 9:
-      english = !english;
-      break;
+      showOcrSettings();
+      return;
     case 10:
       menu(4);
       return;
@@ -725,7 +806,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.6.0 Preview",
+          4, L"Clipvionyx  0.7.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -946,6 +1027,16 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if (p.page == ui::Workspace::shortcut) { chooseShortcut(id); return; }
+  if (p.page == ui::Workspace::consent) {
+    if (id == 90) showOcrSettings();
+    if (id == 91) {
+      if (!temporary && !paused && !closing && ocrAvailable(english))
+        updateOcr(true,english);
+      else { p.heading=L"通常の監視と対応 OCR が必要です"; p.refresh(); }
+    }
+    return;
+  }
   if (p.page == ui::Workspace::comparison) {
     if (id == 90) returnList();
     return;

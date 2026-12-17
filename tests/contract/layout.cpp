@@ -42,6 +42,9 @@ bool validate(Layout g, int step) {
       }
   // Confirmation must not appear on the same mouse location as the first click.
   if (!separate(g.action(2,4,0),g.action(1,2,1))) return false;
+  if (!separate(g.option(1),g.action(1,2,0)) || g.bar() < 360) return false;
+  auto shortcut=g.field(Workspace::shortcut,0);
+  if(!inside(shortcut) || shortcut.w<400 || shortcut.y<140 || shortcut.y+shortcut.h>=200) return false;
   for (int page : {2,3,4,5,7,8,9,Workspace::comparison}) {
     auto b = g.field(page,2);
     if (!inside(b) || b.y+b.h > g.bar() - 12 || b.h < 165)
@@ -98,6 +101,12 @@ int main() {
       retentionValue(L"9223372036854775807")!=INT64_MAX || retentionValue(L"9223372036854775808") ||
       retentionValue(L"") || retentionValue(L"-1") || retentionValue(L"5x") ||
       retentionValue(L"5\\n")) return 9;
+  std::string document;
+  for(int i=0;i<40;++i) document+="画像📎ABC";
+  if (imageSummary("PNG","")!="PNG" ||
+      imageSummary(document+"検査文","検査文").find("検査文")==std::string::npos ||
+      imageSummary(document,"missing").size()>243 ||
+      imageSummary(std::string(239,'x')+"📎","")!=std::string(239,'x')+"…") return 10;
   int cases = 0;
   for (int dpi : {96,120,144,192})
     for (int w : {800,1024,1280,1366,1920,2560,3840})

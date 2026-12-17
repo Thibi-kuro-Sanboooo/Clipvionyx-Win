@@ -136,6 +136,18 @@ public:
       return id;
     });
   }
+  Ack annotateCaptured(Id id, const std::string &text) override {
+    return write([&] {
+      utf8(text);
+      require(id > 0 && !text.empty() && text.size() <= 65536 &&
+              text.find('\0') == text.npos);
+      run(db, R"(UPDATE history SET preview=? WHERE id=? AND kind=1 AND origin=0
+        AND seq<>0 AND source<>'' AND preview=CASE format
+        WHEN 0 THEN 'PNG' WHEN 1 THEN 'DIBV5' WHEN 2 THEN 'DIB' END)", text, id);
+      changed(id);
+      return id;
+    });
+  }
   Ack append(const Event &e) override {
     std::string key;
     // Derived saves may be rejected by the source-retention check. In

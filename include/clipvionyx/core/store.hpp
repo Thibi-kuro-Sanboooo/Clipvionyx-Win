@@ -99,6 +99,8 @@ public:
   virtual ~Store() = default;
   virtual Result<std::string> picture(Id) = 0;
   virtual Ack annotate(Id, const std::string &) = 0;
+  // For a newly captured image only. Never overwrite a user annotation.
+  virtual Ack annotateCaptured(Id, const std::string &) = 0;
   virtual Ack append(const Event &) = 0;
   virtual Result<std::vector<Row>> list(Kind, const Query &) = 0;
   virtual Result<Event> read(Id) = 0;

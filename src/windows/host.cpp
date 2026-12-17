@@ -1,4 +1,6 @@
 #include "worker.hpp"
+#include "shortcut.hpp"
+#include <clipvionyx/core/ocr_index.hpp>
 #include "text_batch.hpp"
 #include "tools.hpp"
 #include "local_translation.hpp"
@@ -32,12 +34,21 @@ public:
   Destination target;
   NOTIFYICONDATA icon{sizeof(icon)};
   std::vector<std::wstring> excluded;
-  policy::CaptureSession intake;
+  policy::CaptureSession intake, ocrGate;
+  policy::Permission captureOcr;
+  void resetIndex(DWORD baseline) {
+    captureOcr.reset();
+    const bool enabled=autoOcr && !closing && !temporary && !paused;
+    ocrGate.reset(enabled ? policy::Storage::history : policy::Storage::stopped,baseline);
+    indexer.reset(enabled, english);
+  }
   void resetCapture() {
+    const auto baseline=GetClipboardSequenceNumber();
+    resetIndex(baseline);
     KillTimer(p.hwnd, 1);
     intake.reset(paused ? policy::Storage::stopped
                         : temporary ? policy::Storage::ram : policy::Storage::history,
-                 GetClipboardSequenceNumber());
+                 baseline);
     tries = 0;
   }
   int tries = 0, generation = 0, pending = 0;
@@ -56,6 +67,23 @@ public:
   Library *library{};
 #include "actions.inc"
   Worker worker;
+  // Destroy/join this optional worker first; posted database callbacks own
+  // only their ticket and text, never the image or the host.
+  policy::OcrIndex indexer{
+      [](const Image &im, bool en) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        auto hr = RoInitialize(RO_INIT_MULTITHREADED);
+        if (FAILED(hr)) throw Failure{Error::unsupported};
+        struct Finish { ~Finish() { RoUninitialize(); } } finish;
+        return utf8(recognize(im,en));
+      },
+      [this](policy::IndexedText item) {
+        // Behind history writes and interactive searches. Do not use a write slot.
+        return worker.defer([item=std::move(item)](Store &db) -> Action {
+          item.commit(db);
+          return {};
+        });
+      }};
   void status() {
     p.monitored = !paused;
     p.hasError = failed;
@@ -137,13 +165,15 @@ public:
       return;
     }
     if (!worker.submit(
-            [this, event, bytes](Store &db) {
+            [this, event, bytes, permit=captureOcr](Store &db) {
               auto result = db.append(*event);
               bool ok = result.index() == 1;
               auto id = ok && std::holds_alternative<Image>(event->payload)
                             ? std::get<1>(result).id
                             : 0;
-              return [this, ok, bytes, id] {
+              return [this, ok, bytes, id, permit, original=(permit && id ? event : nullptr)] {
+                if (original && !closing)
+                  indexer.offer(permit,id,original);
                 if (id && !closing)
                   worker.submit([this, id](Store &db) -> Action {
                     try {
@@ -235,7 +265,8 @@ public:
             if (auto rows = std::get_if<std::vector<Row>>(&result)) {
               ok = true;
               for (auto &r : *rows) {
-                Entry e{r.id, wide(r.preview), wide(r.source), {}, r.pinned};
+                Entry e{r.id, tab==1 ? wide(ui::imageSummary(r.preview,query.contains)) :
+                                       wide(r.preview), wide(r.source), {}, r.pinned};
                 time_t seconds = r.utc_ms / 1000;
                 tm local{};
                 wchar_t date[32]{};
@@ -339,7 +370,8 @@ public:
     cancelPaste();
     p.invalidateTargets();
     p.batch = {};
-    if (p.page == ui::Workspace::reading || p.page == ui::Workspace::comparison)
+    if (p.page == ui::Workspace::reading || p.page == ui::Workspace::comparison ||
+        p.page == ui::Workspace::consent)
       p.form(0, L"");
     ShowWindow(p.hwnd, SW_HIDE);
     if (!p.page) {
@@ -597,7 +629,13 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
   }
   case WM_CLIPBOARDUPDATE: {
     auto seq = GetClipboardSequenceNumber();
+    // Consent must predate the clipboard content, not just its notification.
+    // With no known sequence, the first observation forms the baseline.
+    const auto eligible=app.ocrGate.observe(seq);
+    if (eligible) app.ocrGate.finish(*app.ocrGate.pending(),seq);
     if (app.intake.observe(seq)) {
+      // A retry cannot inherit consent given after this clipboard event.
+      app.captureOcr = eligible ? app.indexer.capture() : nullptr;
       app.tries = 0;
       app.receive();
     }
@@ -617,7 +655,8 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
     app.worker.complete();
     return 0;
   case WM_HOTKEY:
-    app.show();
+    if (!app.closing && app.summon.matches(int(w),LOWORD(l),HIWORD(l)))
+      app.show();
     return 0;
   case tray:
     if (l == WM_LBUTTONUP)
@@ -751,13 +790,16 @@ int start() {
     Shell_NotifyIcon(NIM_DELETE, &i);
     return 8;
   }
-  if (app.hasTray && !app.hotkey(app.keyChoice))
-    p.notify(L"ホットキー使用中。設定で変更できます");
+  if (app.hasTray) {
+    if (app.bind(1,app.summon.value)) app.summon.active=1;
+    else p.notify(L"キー未登録。設定で変更できます");
+  }
   app.status();
   app.show();
   int result = p.run();
   RemoveClipboardFormatListener(h);
   UnregisterHotKey(h, 1);
+  UnregisterHotKey(h, 2);
   Shell_NotifyIcon(NIM_DELETE, &i);
   return result;
 }

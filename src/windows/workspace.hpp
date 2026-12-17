@@ -14,12 +14,25 @@ namespace clipvionyx::ui {
 // Advancing the page cancels delivery and indexing, not the OS OCR thread.
 struct Workspace {
   std::uint64_t epoch{};
-  static constexpr int reading = 10, result = 11, canvas = 12, resize = 13, jpeg = 14, retention = 15, comparison = 16;
+  static constexpr int reading = 10, result = 11, canvas = 12, resize = 13, jpeg = 14, retention = 15, comparison = 16, consent = 17, shortcut = 18;
   void leave() noexcept { ++epoch; }
   bool accepts(std::uint64_t ticket, int page, bool shown, bool closing) const {
     return ticket == epoch && page == reading && shown && !closing;
   }
 };
+// Display only a small window around the first literal UTF-8 hit. Never
+// truncate the search index in SQLite or pass an entire document to DWrite.
+inline std::string imageSummary(std::string_view full, std::string_view query) {
+  auto hit=query.empty() ? 0 : full.find(query);
+  auto first=(hit!=full.npos && hit>12) ? hit-12 : 0;
+  while (first>0 && (static_cast<unsigned char>(full[first])&0xc0)==0x80) --first;
+  auto end=std::min(first+240,full.size());
+  while (end<full.size() && (static_cast<unsigned char>(full[end])&0xc0)==0x80) --end;
+  std::string text=first ? "…" : "";
+  text+=full.substr(first,end-first);
+  if (end<full.size()) text+="…";
+  return text;
+}
 inline std::optional<std::wstring> ocrCopy(std::wstring_view original,
                                             std::wstring_view draft, int choice) {
   if (original.empty() || choice < 0 || choice > 2 ||

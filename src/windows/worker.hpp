@@ -55,6 +55,12 @@ public:
     ready.notify_one();
     return true;
   }
+  bool defer(Job job) {
+    std::lock_guard guard(lock);
+    if (stop || !tasks.defer(std::move(job))) return false;
+    ready.notify_one();
+    return true;
+  }
   bool list(Job job) {
     std::lock_guard guard(lock);
     if (stop)

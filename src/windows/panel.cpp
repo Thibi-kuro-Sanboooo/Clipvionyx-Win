@@ -240,6 +240,8 @@ bool Panel::render(HDC dc, int w, int h) {
       button(W - 304,54,164,140,L"複製して編集");
     button(W - 130, 54, 112, 90,
            !ocrOrigin.empty() ? L"OCR に戻る" :
+           page == ui::Workspace::shortcut ? L"設定に戻る" :
+           page == ui::Workspace::consent ? L"OCR 設定へ" :
            page == ui::Workspace::canvas ? L"編集を破棄" :
            page == ui::Workspace::resize || page == ui::Workspace::jpeg ||
            page == 7 || editorMenu ? L"編集へ戻る" : L"一覧に戻る");
@@ -299,6 +301,29 @@ bool Panel::render(HDC dc, int w, int h) {
       label(L"文字を認識中…", 34, 122, W - 68, 30, 18, active, true);
       label(L"Windows OCR を使用中です。戻ると結果を破棄します。",
             34, 157, W - 68, 30, 14, dim);
+    } else if (page == ui::Workspace::shortcut) {
+      label(L"組合せを半角で入力  /  例：Ctrl+Alt+V、Ctrl+Shift+F8",22,106,W-44,26,15,fg,true);
+      auto b=grid.field(page,0);
+      block(b.x-10,b.y-8,b.w+20,b.h+16,soft);
+      if (GetFocus()==fields[0]) block(b.x,b.y+b.h+4,b.w,2,active);
+      label(L"Ctrl・Alt・Shift のうち 2 つ以上と、A–Z・0–9・F1–F11",22,210,W-44,26,14,fg);
+      label(L"他のアプリや入力言語の切替と重ならないキーを指定してください。",22,248,W-44,24,13,dim);
+      label(L"登録に失敗したときは、以前のキーを維持します。",22,278,W-44,24,13,dim);
+      b=grid.action(0,3,0); button(b.x,b.y,b.w,90,L"キャンセル");
+      b=grid.action(1,3,0); button(b.x,b.y,b.w,92,L"初期値を入力");
+      b=grid.action(2,3,0); button(b.x,b.y,b.w,91,L"登録して保存",true);
+    } else if (page == ui::Workspace::consent) {
+      block(16,99,grid.content(),250,soft);
+      label(L"新しい画像だけを端末内の Windows OCR で解析します。",30,116,W-60,26,15,fg,true);
+      label(L"文字は履歴 DB とバックアップに平文で残ります。",30,159,W-60,26,15,colors.warn,true);
+      label(L"停止後も登録済み・書き込み中の文字は残り得ます。",30,191,W-60,24,14,fg);
+      label(L"機密情報を含むアプリは事前に監視から除外してください。",30,222,W-60,24,14,fg);
+      label(L"一時履歴と除外アプリは対象外です。",30,274,W-60,23,13,dim);
+      label(L"大きな画像や混雑時は自動登録を省略します。",30,299,W-60,23,13,dim);
+      auto b=grid.action(0,2,0);
+      button(b.x,b.y,b.w,90,L"キャンセル");
+      b=grid.action(1,2,0);
+      button(b.x,b.y,b.w,91,L"同意して有効化",true);
     } else if (page == ui::Workspace::retention) {
       label(L"0 は無制限  /  上限を超えた古い履歴は適用時に削除されます",
             18,92,W-36,25,13,colors.warn,true);
@@ -680,6 +705,7 @@ bool Panel::key(int k) {
     return true;
   }
   if (page) {
+    if (k==VK_TAB && page==ui::Workspace::shortcut) { SetFocus(fields[0]); return true; }
     if (k == VK_TAB && page == ui::Workspace::retention) {
       SetFocus(fields[GetKeyState(VK_SHIFT)<0 ? 4 : 0]);
       return true;
@@ -689,7 +715,7 @@ bool Panel::key(int k) {
       return true;
     }
     if (k == VK_TAB && page != 1 && page != 6 && page != ui::Workspace::reading &&
-        page != ui::Workspace::canvas) {
+        page != ui::Workspace::canvas && page != ui::Workspace::consent) {
       SetFocus(GetKeyState(VK_SHIFT)<0 ? fields[page == ui::Workspace::result ? 3 : 2]
                                          : fields[page == 2 ? 0 : 2]);
       return true;
@@ -1154,7 +1180,7 @@ void Panel::layout() {
                 || (page == ui::Workspace::result && (i == 2 || i == 3))
                 || (page == ui::Workspace::comparison && i == 2)
                 || (page == ui::Workspace::resize && i < 2)
-                || (page == ui::Workspace::jpeg && i == 0);
+                || ((page == ui::Workspace::jpeg || page == ui::Workspace::shortcut) && i == 0);
     const auto box = grid.field(page, i);
     MoveWindow(fields[i], px(box.x), px(box.y), px(box.w), px(box.h), TRUE);
     ShowWindow(fields[i], show ? SW_SHOWNA : SW_HIDE);
@@ -1196,7 +1222,7 @@ void Panel::form(int n, std::wstring title, std::wstring body,
     if (f != fields[3] || !keepDraft)
       SendMessage(f, EM_EMPTYUNDOBUFFER, 0, 0);
   layout();
-  SetFocus(n == ui::Workspace::retention || n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
+  SetFocus(n == ui::Workspace::shortcut || n == ui::Workspace::retention || n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
            (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result || n == ui::Workspace::comparison ? fields[2] : hwnd);
 }
 void Panel::action(int id) {
@@ -1299,7 +1325,7 @@ int Panel::run() {
           action(90);
           continue;
         }
-        if (page == ui::Workspace::retention && msg.wParam==VK_RETURN) {
+        if ((page == ui::Workspace::retention || page == ui::Workspace::shortcut) && msg.wParam==VK_RETURN) {
           if (!(msg.lParam & (1L<<30))) action(91);
           continue;
         }
@@ -1311,7 +1337,7 @@ int Panel::run() {
         if (msg.wParam == VK_TAB) {
           const int first = (page == ui::Workspace::result || page == ui::Workspace::comparison || (page != 2 && page < 10)) ? 2 : 0;
           const int last = page == ui::Workspace::retention ? 4 : page == ui::Workspace::result ? 3 :
-                           page == ui::Workspace::jpeg ? 0 : page == ui::Workspace::resize ? 1 : 2;
+                           (page == ui::Workspace::jpeg || page == ui::Workspace::shortcut) ? 0 : page == ui::Workspace::resize ? 1 : 2;
           const int direction = GetKeyState(VK_SHIFT)<0 ? -1 : 1;
           for (int i = first; i <= last; ++i) {
             if (msg.hwnd != fields[i]) continue;
