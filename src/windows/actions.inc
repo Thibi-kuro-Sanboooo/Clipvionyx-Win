@@ -319,7 +319,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.5.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.6.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -458,7 +458,62 @@ void ocr(std::shared_ptr<Image> image, Id id, bool preferEnglish = false) {
   }
   p.form(ui::Workspace::reading, useEnglish ? L"文字認識  /  英語" : L"文字認識  /  日本語");
 }
+// A completion must own the current selection, search, page and clipboard.
+// Never route these actions through the paste queue or SendInput.
+std::uint64_t textSerial{};
+ui::TextTicket textTicket(ui::TextAction action) const {
+  return {p.revision, textSerial, generation,
+          action == ui::TextAction::compare ? 0u : std::uint32_t(GetClipboardSequenceNumber())};
+}
+std::optional<ui::TextPlan> textPlan(ui::TextAction action) const {
+  if (closing || p.page || p.detail || p.tab || p.loading || p.rangeGesture ||
+      !IsWindowVisible(p.hwnd) || GetForegroundWindow() != p.hwnd) return {};
+  return ui::planText(p.batch, p.visibleIds(), action, temporary || p.ephemeral);
+}
+void batchText(ui::TextAction action) {
+  ++textSerial;
+  const auto plan = textPlan(action);
+  const bool compare = action == ui::TextAction::compare;
+  if (!plan) {
+    p.notify(compare ? L"比較するテキストを2件選んでください" : L"通常のテキスト履歴を選んでください");
+    return;
+  }
+  const auto ticket = textTicket(action);
+  if (!compare && !ticket.clipboard) {
+    p.notify(L"クリップボードの確認に失敗しました");
+    return;
+  }
+  if (!worker.submit([this,plan=*plan,ticket,compare](Store &db) {
+        auto result = ui::collectText(plan,[&db](Id id) { return db.read(id); });
+        return [this,plan,ticket,compare,result=std::move(result)]() mutable {
+          if (textPlan(plan.action) != plan || ticket.serial != textSerial) return;
+          if (!ticket.current(textTicket(plan.action),plan.action)) {
+            p.notify(L"選択またはクリップボードの変更により中止しました");
+            return;
+          }
+          if (result.error != ui::TextError::ok) {
+            if (result.error == ui::TextError::tooBig || result.error == ui::TextError::tooManyLines)
+              p.notify(compare ? L"比較は合計256 KiB・各1,024行までです" : L"連結は改行を含めて16 MiBまでです");
+            else
+              p.notify(L"選択した履歴をすべて読み取れないため中止しました");
+            return;
+          }
+          if (compare) {
+            const bool same = result.value.empty();
+            auto body = same ? L"差分はありません（改行形式の違いを除く）" : wide(result.value);
+            if (body.empty()) { p.notify(L"文字形式を確認できません"); return; }
+            p.form(ui::Workspace::comparison,L"行差分  /  上の履歴 → 下の履歴",std::move(body));
+            return;
+          }
+          if (publish(p.hwnd,Payload{std::move(result.value)},nullptr,ticket.clipboard))
+            p.notify(plan.action==ui::TextAction::down ? L"上から下へ連結してコピーしました" :
+                                                         L"下から上へ連結してコピーしました");
+          else p.notify(L"コピーできませんでした。クリップボードを確認してください");
+        };
+      })) p.notify(L"処理中です。少し待ってからやり直してください");
+}
 void combine(bool enqueue) {
+  ++textSerial;
   if (temporary || p.tab != 0 || p.batch.ids.empty()) {
     p.notify(L"テキスト履歴を「複数選択」で指定してください");
     return;
@@ -467,7 +522,7 @@ void combine(bool enqueue) {
   std::sort(ids.begin(), ids.end());
   if (!fifo)
     std::reverse(ids.begin(), ids.end());
-  if (!worker.submit([this, ids, enqueue, token = generation, revision = p.revision](Store &db) {
+  if (!worker.submit([this, ids, enqueue, token = generation, revision = p.revision, serial = textSerial](Store &db) {
         std::vector<std::wstring> values;
         size_t size = 0;
         for (auto id : ids) {
@@ -479,7 +534,8 @@ void combine(bool enqueue) {
             break;
           values.push_back(wide(*s));
         }
-        return [this, values = std::move(values), ids, enqueue, token, revision] {
+        return [this, values = std::move(values), ids, enqueue, token, revision, serial] {
+          if (serial != textSerial) return;
           if (temporary || token != generation || p.revision != revision || p.rangeGesture ||
               !p.batch.active() || p.batch.ids.size() != ids.size() ||
               !std::all_of(ids.begin(),ids.end(),[&](Id id){ return p.batch.has(id); }))
@@ -669,7 +725,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.5.0 Preview",
+          4, L"Clipvionyx  0.6.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -890,6 +946,10 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if (p.page == ui::Workspace::comparison) {
+    if (id == 90) returnList();
+    return;
+  }
   if (p.page==ui::Workspace::retention && id==90) { menu(0); return; }
   if (p.page==ui::Workspace::retention && id==91) {
     std::uint64_t values[5]{};
@@ -1064,6 +1124,10 @@ void command(int id) {
       p.loading = true;
     }
     p.batchChanged();
+    return;
+  }
+  if (id >= 148 && id <= 150) {
+    batchText(id==148 ? ui::TextAction::down : id==149 ? ui::TextAction::up : ui::TextAction::compare);
     return;
   }
   if (id == 147) {

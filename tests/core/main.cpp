@@ -1,3 +1,4 @@
+#include "../../src/windows/text_batch.hpp"
 #include "../../src/core/assets.hpp"
 #include <clipvionyx/core/runtime_policy.hpp>
 #include "../../src/core/processing.hpp"
@@ -133,6 +134,38 @@ void faults(const std::string &);
 void policySuite(const std::string &);
 void collectionSuite(const std::string &);
 void recovery(const std::string &);
+void textBatchSuite(const std::string &dir) {
+  using namespace clipvionyx::ui;
+  auto db=ok(open_store(dir));
+  auto a=ok(db->append(event("行 1\n一"))).id;
+  auto hidden=ok(db->append(event("別の履歴"))).id;
+  auto b=ok(db->append(event("行 2\n二"))).id;
+  auto c=ok(db->append(event("行 3\n三"))).id;
+  db.reset(); db=ok(open_store(dir));
+  auto displayed=[&] {
+    Batch::Ids ids;
+    for (auto &row : ok(db->list(Kind::text,{"行"}))) ids.push_back(row.id);
+    return ids;
+  };
+  auto read=[&](Id id) { return db->read(id); };
+  auto page=displayed();
+  CHECK((page==Batch::Ids{c,b,a}));
+  Batch selection; selection.enter(0); selection.toggle(b); selection.toggle(c);
+  auto plan=planText(selection,page,TextAction::down,false);
+  CHECK(plan && collectText(*plan,read).value=="行 3\n三\r\n行 2\n二");
+  auto up=planText(selection,page,TextAction::up,false);
+  CHECK(up && collectText(*up,read).value=="行 2\n二\r\n行 3\n三");
+  auto diff=planText(selection,page,TextAction::compare,false);
+  CHECK(diff && collectText(*diff,read).value=="-1  行 3\r\n-2  三\r\n+1  行 2\r\n+2  二");
+  CHECK(ok(db->usage()).texts==4);
+  ok(db->append(event("行 4")));
+  CHECK(plan!=planText(selection,displayed(),TextAction::down,false));
+  ok(db->erase(b));
+  CHECK(collectText(*plan,read).error==TextError::missing);
+  CHECK(collectText(*up,read).value.empty());
+  CHECK(!planText(selection,displayed(),TextAction::down,false));
+  CHECK(std::get<std::string>(ok(db->read(hidden)).payload)=="別の履歴");
+}
 int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
@@ -144,6 +177,8 @@ int main(int argc, char **argv) {
   try {
     if (suite == "scale")
       scale(path(dir));
+    else if (suite == "text_batch")
+      textBatchSuite(path(dir));
     else if (suite == "functional")
       functional(path(dir));
     else if (suite == "policy")

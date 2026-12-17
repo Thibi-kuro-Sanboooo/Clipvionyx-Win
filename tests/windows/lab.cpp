@@ -17,7 +17,7 @@ static Image sample() {
     }
   return im;
 }
-static bool draw(Panel &p, int dpi) {
+static bool draw(Panel &p, int dpi, const wchar_t *prefix=L"panel-") {
   p.dpi = dpi;
   int w = MulDiv(p.grid.width, dpi, 96), h = MulDiv(p.grid.height, dpi, 96);
   HDC dc = CreateCompatibleDC(nullptr);
@@ -30,7 +30,7 @@ static bool draw(Panel &p, int dpi) {
   GdiFlush();
   if (ok) {
     BITMAPFILEHEADER header{0x4d42, DWORD(w * h * 4 + 54), 0, 0, 54};
-    auto name = L"panel-" + std::to_wstring(dpi) + L".bmp";
+    auto name = std::wstring(prefix) + std::to_wstring(dpi) + L".bmp";
     auto file = _wfopen(name.c_str(), L"wb");
     if (!file)
       return false;
@@ -165,7 +165,35 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
       if (!p.batch.ids.empty()) return 26;
       p.action(141);
       if (p.batch.ids.size()!=36) return 27;
+      int received=0;
+      p.command=[&](int id){received=id;};
+      for(int dpi:{96,120,144,192}) {
+        if(!draw(p,dpi,type==0 ? L"text-batch-" : type==1 ? L"images-batch-" : L"files-batch-")) return 34;
+        for (int n=0;n<3;++n) {
+          const auto box=p.grid.action(n,5,1);
+          const auto hit=p.hit(box.x+box.w/2,box.y+box.h/2);
+          if(type) {
+            if(hit.area==policy::Area::button) return 35;
+            p.action(148+n); if(received) return 36;
+          } else {
+            if(hit!=policy::Hit{policy::Area::button,148+n}) return 37;
+            const auto coords=MAKELPARAM(MulDiv(box.x+box.w/2,dpi,96),MulDiv(box.y+box.h/2,dpi,96));
+            received=0;
+            SendMessage(p.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,coords);
+            SendMessage(p.hwnd,WM_LBUTTONUP,0,coords);
+            if(received!=148+n) return 38;
+          }
+        }
+      }
+      received=0;
+      p.ephemeral=true;
+      p.action(148); p.action(149); p.action(150);
+      if(received) return 39;
+      p.ephemeral=false;
       p.key(VK_DELETE);
+      p.action(148); p.action(149); p.action(150);
+      if(received) return 40;
+      p.command={};
       if (!p.batch.confirm) return 28;
       p.key(VK_ESCAPE);
       if (!p.batch.active() || p.batch.confirm || p.batch.ids.size()!=36) return 29;
@@ -180,6 +208,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arg, int) {
       p.cancelRange();
       if (p.batch.active()) return 33;
     }
+    p.form(ui::Workspace::comparison,L"行差分",L"-1  変更前\r\n+1  変更後");
+    if (!(GetWindowLongPtr(p.fields[2],GWL_STYLE)&ES_READONLY) ||
+        !draw(p,96,L"comparison-")) return 41;
+    p.form(4,L"編集",L"入力");
+    if (GetWindowLongPtr(p.fields[2],GWL_STYLE)&ES_READONLY) return 42;
+    p.form(0,L"");
     p.tab=1;
     p.reload();
     SetWindowText(p.search, L"該当なし");

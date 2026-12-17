@@ -1,4 +1,11 @@
 # HANDOVER — Clipvionyx-Win
+## v0.6.0 Preview（2026-12-17）
+- 開発枝 dots/clip-r4-20261217、起点 dots/clip-r3-20261217 @ 95177335e563fbdbee802dc8b2bc8cddfeca238f。前回配布ソース e11bbf1fc5213ffb58d46ae8a9c431a73483c71e と前回BuildKitを照合。前回の実機EXEとの一致は未確認。
+- 指示書 management/next-instruction-20261217 @ 7224310586f39b50f1264dba04d4a2c169075ebd の0.5.0追補、共通規格 a2678221fadcebed21ae1ef2a77f2f9c8d2c3407 を参照。開始時の予定：表示順の連結コピーを優先、2件比較と翻訳方式・Paco調査、旧版非依存の検証。
+- CLIP-010：通常テキストの正逆順コピー。CLIP-011の一部：読み取り専用の行比較。src/windows/text_batch.hpp に非UI処理、panel.cpp に実際の操作、actions.inc に要求・応答時の判定。CLIP-009のチェック操作と通常の即コピーを保護。
+- CLIP-008／002：[調査と採否](docs/PACO-REVIEW-0.6.0.md)。一般翻訳は未達。CLIP-001／007の実機受入、CLIP-003の原本・Undo回帰は[試験計画](docs/TEST-PLAN.md)に従う。CLIP-005 任意OCR・011 残件は負荷・秘密保護優先で段階化。006は引き続き保留。
+- MSVC／SDKなしのため従来のBUILD.batと固定依存を含むBuildKit。Windows実行・UI品質は未確認。旧版への上書き、外部サービス接続、エンジン追加、正式公開はしない。
+
 ## v0.5.0 Preview（2026-12-17）
 - dots/clip-r3-20261217。0.4.0 の開発枝 8215ffb から分岐。複数選択 3eecf6b、端末内限定訳・保存上限・変数 7401215。履歴DB・画像ライブラリ・36キー・Win32の基盤・x64のビルド手順は維持。
 - 一覧の現在ページのIDを選択。確認後の一括削除は、ピン・欠落・世代変化時に中止。ファイル本体に触れない。削除開始と確定を別の段に分離。通常テキストのみ結合・順送りを提供。

@@ -1,4 +1,5 @@
 #include "worker.hpp"
+#include "text_batch.hpp"
 #include "tools.hpp"
 #include "local_translation.hpp"
 #include <sstream>
@@ -338,7 +339,7 @@ public:
     cancelPaste();
     p.invalidateTargets();
     p.batch = {};
-    if (p.page == ui::Workspace::reading)
+    if (p.page == ui::Workspace::reading || p.page == ui::Workspace::comparison)
       p.form(0, L"");
     ShowWindow(p.hwnd, SW_HIDE);
     if (!p.page) {

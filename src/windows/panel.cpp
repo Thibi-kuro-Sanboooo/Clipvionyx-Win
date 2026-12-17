@@ -329,6 +329,12 @@ bool Panel::render(HDC dc, int w, int h) {
         auto b = grid.action(i%3, 3, i/3);
         button(b.x, b.y, b.w, 110+i, names[i], i == 0);
       }
+    } else if (page == ui::Workspace::comparison) {
+      const auto b=grid.field(page,2);
+      block(16,b.y-5,grid.content(),b.h+10,soft);
+      label(L"− 上の履歴のみ    ＋ 下の履歴のみ    数字は元の行番号",16,barY,grid.content(),31,14,fg,true,true);
+      label(L"読み取り専用  /  改行形式は区別しません。選択して Ctrl+C でコピー",
+            16,barY+39,grid.content(),31,13,dim,true,true);
     } else if (page == 1 || page == 6) {
       for (int i = 0; i < int(options.size()); ++i) {
         auto box = grid.option(i);
@@ -472,7 +478,8 @@ bool Panel::render(HDC dc, int w, int h) {
       } else {
         bar(0, {{141,L"すべて選択"},{142,L"全解除"},{144,L"選択を削除…"},{143,L"選択終了"}});
         if (tab == 0 && !ephemeral)
-          bar(1, {{57,L"まとめて使う"},{147,L"順送りに登録"}});
+          bar(1, {{148,L"上→下コピー"},{149,L"下→上コピー"},{150,L"2件比較"},
+                  {57,L"まとめて使う"},{147,L"順送り登録"}});
         else
           label(tab == 2 ? L"ファイル本体は変更しません。まとめ・順送りは通常のテキストのみ" :
                           L"まとめ・順送りは通常のテキスト履歴のみ対応しています",
@@ -1145,6 +1152,7 @@ void Panel::layout() {
   for (int i = 0; i < 5; i++) {
     bool show = page == ui::Workspace::retention || (page == 2 && i < 3) || (i == 2 && page >= 3 && page <= 9 && page != 6)
                 || (page == ui::Workspace::result && (i == 2 || i == 3))
+                || (page == ui::Workspace::comparison && i == 2)
                 || (page == ui::Workspace::resize && i < 2)
                 || (page == ui::Workspace::jpeg && i == 0);
     const auto box = grid.field(page, i);
@@ -1167,7 +1175,7 @@ void Panel::form(int n, std::wstring title, std::wstring body,
   if (!keepDraft || n == ui::Workspace::result)
     ocrOrigin.clear();
   editorMenu = false;
-  if (n) batch = {};
+  if (n && n != ui::Workspace::comparison) batch = {};
   workspace.leave();
   page = n;
   KillTimer(hwnd, 9);
@@ -1177,7 +1185,7 @@ void Panel::form(int n, std::wstring title, std::wstring body,
   buttons.clear();
   SetWindowText(fields[0], name.c_str());
   SetWindowText(fields[1], group.c_str());
-  SendMessage(fields[2], EM_SETREADONLY, n == ui::Workspace::result, 0);
+  SendMessage(fields[2], EM_SETREADONLY, n == ui::Workspace::result || n == ui::Workspace::comparison, 0);
   SetWindowText(fields[2], body.c_str());
   if (!keepDraft) {
     translationStatus.clear();
@@ -1189,9 +1197,11 @@ void Panel::form(int n, std::wstring title, std::wstring body,
       SendMessage(f, EM_EMPTYUNDOBUFFER, 0, 0);
   layout();
   SetFocus(n == ui::Workspace::retention || n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
-           (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result ? fields[2] : hwnd);
+           (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result || n == ui::Workspace::comparison ? fields[2] : hwnd);
 }
 void Panel::action(int id) {
+  if (id>=148 && id<=150 && (page || detail || tab || ephemeral || batch.tab!=0 ||
+                            batch.confirm || rangeGesture || loading)) return;
   if (!page && !detail && tab < 3) {
     if (id == 56 || id == 141) {
       batch.enter(tab);
@@ -1222,7 +1232,7 @@ void Panel::action(int id) {
       case 145:
         if (!batch.confirm) return;
         break;
-      case 50: case 51: case 57: case 98: case 147: break;
+      case 50: case 51: case 57: case 98: case 147: case 148: case 149: case 150: break;
       default: return;
       }
     }
@@ -1299,7 +1309,7 @@ int Panel::run() {
           continue;
         }
         if (msg.wParam == VK_TAB) {
-          const int first = (page == ui::Workspace::result || (page != 2 && page < 10)) ? 2 : 0;
+          const int first = (page == ui::Workspace::result || page == ui::Workspace::comparison || (page != 2 && page < 10)) ? 2 : 0;
           const int last = page == ui::Workspace::retention ? 4 : page == ui::Workspace::result ? 3 :
                            page == ui::Workspace::jpeg ? 0 : page == ui::Workspace::resize ? 1 : 2;
           const int direction = GetKeyState(VK_SHIFT)<0 ? -1 : 1;

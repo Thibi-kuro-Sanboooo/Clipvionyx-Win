@@ -14,7 +14,7 @@ namespace clipvionyx::ui {
 // Advancing the page cancels delivery and indexing, not the OS OCR thread.
 struct Workspace {
   std::uint64_t epoch{};
-  static constexpr int reading = 10, result = 11, canvas = 12, resize = 13, jpeg = 14, retention = 15;
+  static constexpr int reading = 10, result = 11, canvas = 12, resize = 13, jpeg = 14, retention = 15, comparison = 16;
   void leave() noexcept { ++epoch; }
   bool accepts(std::uint64_t ticket, int page, bool shown, bool closing) const {
     return ticket == epoch && page == reading && shown && !closing;
