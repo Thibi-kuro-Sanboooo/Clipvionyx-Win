@@ -1,5 +1,7 @@
 # HANDOVER — Clipvionyx-Win
 
+[0.9.0 Previewの検証・対応コミット・SHA-256](docs/VERIFICATION-0.9.0.md)
+
 ## v0.9.0 Preview / 第8回
 - 基準: v0.8.0 配布ソース `9485f4ad7c256197f1df6bc1e3bbebf9db84caca`、文書追記 `d19614b8782b77f557e2f421b24cd02d05573c5b`。管理追補の既存機能・難所・対象外条件を継承。
 - 画像定型の名前と分類の管理、絞り込みを追加。元PNGと既存のカレンダー、検索、履歴DB、従来のコピー操作は維持。詳細は [設計意図](docs/DESIGN-INTENT.md)、[受入計画](docs/TEST-PLAN.md)。
