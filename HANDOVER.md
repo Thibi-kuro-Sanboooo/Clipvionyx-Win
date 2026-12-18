@@ -1,6 +1,8 @@
 # HANDOVER — Clipvionyx-Win
 
 ## v0.11.0 Preview
+[配布ソース・検証結果・SHA-256](docs/VERIFICATION-0.11.0.md)。新規BuildKit展開のLinux試験19/19合格。10万件の検索p95は同条件での旧版再測定より増加。前回配布時の数値と区別し、Windowsでの計測は未実施。
+
 前回配布 d6cb87fd6c6e95bc919c672fd3c88e043ad34a90 と文書更新 9b6d448cc6919de47534588461db4d6a79e1712d を継承。受信はトレイまたはデータ管理から開く専用面。通常の外側クリック格納はこの面だけ一時的に抑止。読み取り→件数確認→コミットを分離し、閉じると未確定分は破棄。署名・配布方式は変更していない。新規展開でのWindows MSVC/実Explorer/OLE/WinRT/常駐負荷確認、JPEG EXIF回転表示は未確認。
 
 ## v0.10.0 Preview
