@@ -242,6 +242,7 @@ bool Panel::render(HDC dc, int w, int h) {
            !ocrOrigin.empty() ? L"OCR に戻る" :
            page == ui::Workspace::shortcut ? L"設定に戻る" :
            page == ui::Workspace::calendar ? L"絞り込みに戻る" :
+           page == ui::Workspace::shelfEdit || page == ui::Workspace::shelfFilter ? L"画像定型に戻る" :
            page == ui::Workspace::consent ? L"OCR 設定へ" :
            page == ui::Workspace::canvas ? L"編集を破棄" :
            page == ui::Workspace::resize || page == ui::Workspace::jpeg ||
@@ -313,6 +314,23 @@ bool Panel::render(HDC dc, int w, int h) {
       b=grid.action(0,3,0); button(b.x,b.y,b.w,90,L"キャンセル");
       b=grid.action(1,3,0); button(b.x,b.y,b.w,92,L"初期値を入力");
       b=grid.action(2,3,0); button(b.x,b.y,b.w,91,L"登録して保存",true);
+    } else if (page == ui::Workspace::shelfEdit || page == ui::Workspace::shelfFilter) {
+      const bool editShelf=page==ui::Workspace::shelfEdit;
+      for (int i=0;i<(editShelf ? 2 : 1);++i) {
+        const auto b=grid.field(page,i);
+        label(!editShelf ? L"名前・分類・ファイル名の一部" : i ? L"分類（任意）" : L"表示名（空欄ならファイル名）",
+              b.x,b.y-34,b.w,28,14,dim,true);
+        block(b.x-7,b.y-7,b.w+14,b.h+14,soft);
+        if (GetFocus()==fields[i]) block(b.x,b.y+b.h+4,b.w,2,active);
+      }
+      label(editShelf ? L"登録画像や履歴の原本は変更しません。" : L"画像の認識文字はこの画面では検索しません。",
+            24,editShelf ? 291 : 205,W-48,32,14,dim);
+      const auto b=grid.action(0,2,0);
+      button(b.x,b.y,b.w,91,editShelf ? L"表示名と分類を保存" : L"絞り込む",true);
+      if (!editShelf) {
+        const auto c=grid.action(1,2,0);
+        button(c.x,c.y,c.w,92,L"絞り込みを解除");
+      }
     } else if (page == ui::Workspace::calendar) {
       const auto m=visibleMonth; const int start=m.firstWeekday();
       const wchar_t *week=L"日月火水木金土";
@@ -721,6 +739,10 @@ bool Panel::key(int k) {
   }
   if (page) {
     if (k==VK_TAB && page==ui::Workspace::calendar) {return key(VK_F6);}
+    if (k==VK_TAB && (page==ui::Workspace::shelfEdit || page==ui::Workspace::shelfFilter)) {
+      SetFocus(fields[page==ui::Workspace::shelfEdit && GetKeyState(VK_SHIFT)<0 ? 1 : 0]);
+      return true;
+    }
     if (k==VK_TAB && page==ui::Workspace::shortcut) { SetFocus(fields[0]); return true; }
     if (k == VK_TAB && page == ui::Workspace::retention) {
       SetFocus(fields[GetKeyState(VK_SHIFT)<0 ? 4 : 0]);
@@ -1196,7 +1218,8 @@ void Panel::layout() {
                 || (page == ui::Workspace::result && (i == 2 || i == 3))
                 || (page == ui::Workspace::comparison && i == 2)
                 || (page == ui::Workspace::resize && i < 2)
-                || ((page == ui::Workspace::jpeg || page == ui::Workspace::shortcut) && i == 0);
+                || (page == ui::Workspace::shelfEdit && i < 2)
+                || ((page == ui::Workspace::jpeg || page == ui::Workspace::shortcut || page == ui::Workspace::shelfFilter) && i == 0);
     const auto box = grid.field(page, i);
     MoveWindow(fields[i], px(box.x), px(box.y), px(box.w), px(box.h), TRUE);
     ShowWindow(fields[i], show ? SW_SHOWNA : SW_HIDE);
@@ -1238,7 +1261,7 @@ void Panel::form(int n, std::wstring title, std::wstring body,
     if (f != fields[3] || !keepDraft)
       SendMessage(f, EM_EMPTYUNDOBUFFER, 0, 0);
   layout();
-  SetFocus(n == ui::Workspace::shortcut || n == ui::Workspace::retention || n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
+  SetFocus(n == ui::Workspace::shelfEdit || n == ui::Workspace::shelfFilter || n == ui::Workspace::shortcut || n == ui::Workspace::retention || n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
            (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result || n == ui::Workspace::comparison ? fields[2] : hwnd);
 }
 void Panel::action(int id) {
@@ -1341,7 +1364,7 @@ int Panel::run() {
           action(90);
           continue;
         }
-        if ((page == ui::Workspace::retention || page == ui::Workspace::shortcut) && msg.wParam==VK_RETURN) {
+        if ((page == ui::Workspace::retention || page == ui::Workspace::shortcut || page == ui::Workspace::shelfEdit || page == ui::Workspace::shelfFilter) && msg.wParam==VK_RETURN) {
           if (!(msg.lParam & (1L<<30))) action(91);
           continue;
         }
@@ -1353,7 +1376,8 @@ int Panel::run() {
         if (msg.wParam == VK_TAB) {
           const int first = (page == ui::Workspace::result || page == ui::Workspace::comparison || (page != 2 && page < 10)) ? 2 : 0;
           const int last = page == ui::Workspace::retention ? 4 : page == ui::Workspace::result ? 3 :
-                           (page == ui::Workspace::jpeg || page == ui::Workspace::shortcut) ? 0 : page == ui::Workspace::resize ? 1 : 2;
+                           (page == ui::Workspace::jpeg || page == ui::Workspace::shortcut || page == ui::Workspace::shelfFilter) ? 0 :
+                           (page == ui::Workspace::resize || page == ui::Workspace::shelfEdit) ? 1 : 2;
           const int direction = GetKeyState(VK_SHIFT)<0 ? -1 : 1;
           for (int i = first; i <= last; ++i) {
             if (msg.hwnd != fields[i]) continue;

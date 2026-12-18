@@ -247,31 +247,133 @@ void showMonth() {
 int period = 0;
 unsigned minChars = 0;
 std::wstring sourceTemplate;
-std::vector<fs::path> shelf;
+using ShelfLabels = ui::image_shelf::Labels;
+struct ShelfRow {
+  fs::path file;
+  ShelfLabels labels;
+};
+std::vector<ShelfRow> shelf;
+std::optional<ShelfRow> shelfEditTarget;
+std::string shelfQuery;
+bool shelfManaging=false, shelfIndexHealthy=true;
 size_t shelfStart{};
+static constexpr size_t shelfPage=8;
 void images(size_t offset = 0) {
-  auto dir = root() / L"ImageSnippets";
-  fs::create_directory(dir);
-  detail::require(
-      !(GetFileAttributes(dir.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
-  shelf.clear();
-  for (auto &entry : fs::directory_iterator(dir))
-    if (entry.path().extension() == L".png" && entry.is_regular_file())
-      shelf.push_back(entry.path());
-  std::sort(shelf.rbegin(), shelf.rend());
-  toolPage = 7;
-  p.options = {{L"フォルダーを開く", L"PNG の追加・名前変更・削除"},
-               {L"一覧に戻る", L"画像詳細の編集から登録"}};
-  shelfStart = std::min(offset,shelf.empty() ? size_t{} : (shelf.size()-1)/10*10);
-  const auto end = std::min(shelfStart+10,shelf.size());
-  for (size_t i = shelfStart; i < end; ++i)
-    p.options.emplace_back(shelf[i].stem().wstring(), L"画像をコピー");
-  if (shelfStart || end < shelf.size()) {
-    p.options.emplace_back(L"前へ", shelfStart ? L"前の 10 件" : L"先頭です");
-    p.options.emplace_back(L"次へ", end < shelf.size() ? L"次の 10 件" : L"最後です");
+  namespace catalog=ui::image_shelf;
+  const auto dir=root() / L"ImageSnippets";
+  if (!fs::exists(dir) && !temporary) fs::create_directory(dir);
+  std::optional<catalog::Catalog> tags;
+  std::vector<ShelfRow> fresh;
+  if (fs::exists(dir)) {
+    detail::require(catalog::safeDirectory(dir),Error::denied);
+    try { tags=catalog::readCatalog(dir); } catch (...) {} // Keep legacy copies usable.
+    search::Pattern query(shelfQuery);
+    for (auto &entry : fs::directory_iterator(dir)) {
+      const auto file=entry.path();
+      if (file.extension()!=L".png" || !catalog::regular(GetFileAttributesW(file.c_str())))
+        continue;
+      const auto key=utf8(file.filename().wstring());
+      const auto found=tags ? tags->find(key) : catalog::Catalog::const_iterator{};
+      const auto meta=tags && found!=tags->end() ? found->second : ShelfLabels{};
+      if (shelfQuery.empty() || query.find(key) || query.find(meta.name) || query.find(meta.group))
+        fresh.push_back({file,meta});
+    }
+  } else tags.emplace();
+  shelf=std::move(fresh);
+  shelfIndexHealthy=bool(tags);
+  if (temporary || !shelfIndexHealthy) shelfManaging=false;
+  // Preserve previous descending-filename order and one-click copying. The
+  // visibly separate organizer never publishes to the clipboard.
+  std::sort(shelf.begin(),shelf.end(),[](const auto &a,const auto &b){return a.file>b.file;});
+  toolPage=7;
+  p.options={{L"フォルダーを開く", L"既存の PNG ファイル"},
+             {L"絞り込み…", shelfQuery.empty() ? L"名前・分類・ファイル名" : wide(shelfQuery)},
+             {shelfManaging ? L"コピーに戻る" : L"名前・分類を整理",
+               !shelfIndexHealthy ? L"管理情報を読み込めません" : temporary ? L"一時履歴では保存できません" :
+               shelfManaging ? L"項目を押すと画像をコピー" : L"項目を押してもコピーしません"},
+             {L"一覧に戻る", L"履歴と画像編集へ"}};
+  shelfStart=std::min(offset,shelf.empty() ? size_t{} : (shelf.size()-1)/shelfPage*shelfPage);
+  const auto end=std::min(shelfStart+shelfPage,shelf.size());
+  for (size_t i=shelfStart;i<end;++i) {
+    const auto &row=shelf[i];
+    p.options.emplace_back(row.labels.name.empty() ? row.file.stem().wstring() : wide(row.labels.name),
+        shelfManaging ? L"原本: "+row.file.filename().wstring() :
+            L"画像をコピー  /  "+(row.labels.group.empty() ? std::wstring(L"分類なし") : wide(row.labels.group)));
   }
-  p.form(6, L"画像定型文  /  " + std::to_wstring(shelf.empty()?0:shelfStart+1) +
-            L"–" + std::to_wstring(end) + L"  /  " + std::to_wstring(shelf.size()) + L" 件");
+  if (shelfStart || end<shelf.size()) {
+    p.options.emplace_back(L"前へ",shelfStart ? L"前のページ" : L"先頭です");
+    p.options.emplace_back(L"次へ",end<shelf.size() ? L"次のページ" : L"最後です");
+  }
+  p.form(6,(shelfManaging ? std::wstring(L"画像定型を整理  /  ") : L"画像定型  /  ")+
+            std::to_wstring(shelf.empty() ? 0 : shelfStart+1)+L"–"+std::to_wstring(end)+
+            L" / "+std::to_wstring(shelf.size())+L" 件");
+  if (!shelfIndexHealthy) p.notify(L"管理情報を保持しました。PNG はファイル名からコピーできます");
+}
+void shelfEditCommand(int id) {
+  namespace catalog=ui::image_shelf;
+  if (id==90) { shelfEditTarget.reset(); images(shelfStart); return; }
+  if (id!=91 || !shelfEditTarget || temporary || !shelfManaging || !shelfIndexHealthy)
+    return;
+  const auto names=ShelfLabels{utf8(p.field(0)),utf8(p.field(1))};
+  if (!catalog::labels(names)) {
+    p.notify(L"表示名・分類は各240バイト以内、タブと改行なしで入力してください");
+    return;
+  }
+  const auto chosen=*shelfEditTarget;
+  const catalog::Reply ticket{p.workspace.epoch,generation};
+  const auto dir=root() / L"ImageSnippets";
+  if (!worker.background(p.hwnd,[this,names,chosen,ticket,dir] {
+        auto done=false;
+        try {
+          std::unique_lock hold(library->snapshot);
+          detail::require(catalog::safeDirectory(dir) &&
+              chosen.file.parent_path()==dir &&
+              catalog::regular(GetFileAttributesW(chosen.file.c_str())),Error::missing);
+          auto index=catalog::readCatalog(dir);
+          detail::require(index && catalog::update(*index,utf8(chosen.file.filename().wstring()),
+              chosen.labels,names),Error::denied);
+          auto checked=catalog::encode(*index);
+          detail::require(checked.has_value() && catalog::safeDirectory(dir),Error::denied);
+          atomic_save(dir / catalog::fileName,Bytes(checked->begin(),checked->end()),true);
+          done=true;
+        } catch (...) {}
+        return [this,done,ticket]{
+          if (!ticket.current(p.workspace.epoch,generation,IsWindowVisible(p.hwnd)!=FALSE,
+                              closing,p.page==ui::Workspace::shelfEdit)) return;
+          if (!done) {p.notify(L"保存できません。元画像と以前の設定は保持しました"); return;}
+          shelfEditTarget.reset();
+          try {images(shelfStart);} catch (...) {returnList();}
+          p.notify(L"表示名と分類を保存しました");
+        };
+      }))
+    p.notify(L"ほかの処理が終わってから再試行してください");
+  else
+    p.notify(L"表示名と分類を保存中…");
+}
+void shelfCopy(const fs::path &file) {
+  namespace catalog=ui::image_shelf;
+  const catalog::Reply ticket{p.workspace.epoch,generation};
+  const auto seq=GetClipboardSequenceNumber();
+  if (!seq) {p.notify(L"クリップボードの状態を確認できません");return;}
+  if (!worker.background(p.hwnd,[this,file,ticket,seq] {
+        std::shared_ptr<Image> pic;
+        try {
+          detail::require(catalog::safeDirectory(file.parent_path()) &&
+              catalog::regular(GetFileAttributesW(file.c_str())),Error::denied);
+          auto data=load_file(file);
+          if(auto png=parse_image(data,Encoding::png)) pic=std::make_shared<Image>(raster(*png));
+        } catch (...) {}
+        return [this,pic,ticket,seq]{
+          if (!ticket.current(p.workspace.epoch,generation,IsWindowVisible(p.hwnd)!=FALSE,
+                              closing,p.page==6 && toolPage==7 && !shelfManaging)) return;
+          if (GetClipboardSequenceNumber()!=seq) {
+            p.notify(L"クリップボードが更新されたためコピーを中止しました");
+          } else if (!pic || !publish(p.hwnd,*pic,nullptr,seq)) {
+            p.notify(L"画像をコピーできません。PNG ファイルを確認してください");
+          } else p.notify(L"画像をコピーしました");
+        };
+      }))
+    p.notify(L"ほかの処理が終わってから再試行してください");
 }
 fs::path root() { return library->dir.parent_path(); }
 void savePrefs() {
@@ -358,7 +460,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.8.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.9.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -729,28 +831,37 @@ void option(int i) {
   }
   if (toolPage == 7) {
     if (i == 0) {
-      showFolder(root() / L"ImageSnippets");
+      const auto dir=root() / L"ImageSnippets";
+      if (ui::image_shelf::safeDirectory(dir)) showFolder(dir);
+      else p.notify(L"画像定型がまだありません");
       return;
     }
     if (i == 1) {
-      returnList();
+      p.form(ui::Workspace::shelfFilter,L"画像定型を絞り込む",L"",wide(shelfQuery));
       return;
     }
-    const auto end = std::min(shelfStart+10,shelf.size());
-    const auto index = shelfStart + size_t(i - 2);
-    if (index >= end) {
-      if (index == end && shelfStart) images(shelfStart-10);
-      else if (index == end+1 && end < shelf.size()) images(end);
+    if (i == 2) {
+      if (temporary || !shelfIndexHealthy) {p.notify(L"現在は管理情報を編集できません");return;}
+      shelfManaging=!shelfManaging;
+      images(shelfStart);
       return;
     }
-    detail::require(!(GetFileAttributes(shelf.at(index).c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
-    auto data = load_file(shelf.at(index));
-    auto pic = parse_image(data, Encoding::png);
-    detail::require(bool(pic));
-    if (!publish(p.hwnd, raster(*pic)))
-      issue();
-    else
-      p.notify(L"画像をコピーしました");
+    if (i == 3) {shelfManaging=false; shelfEditTarget.reset(); returnList(); return;}
+    if (i < 4) return;
+    const auto end=std::min(shelfStart+shelfPage,shelf.size());
+    const auto index=shelfStart+size_t(i-4);
+    if (index>=end) {
+      if (index==end && shelfStart) images(shelfStart-shelfPage);
+      else if (index==end+1 && end<shelf.size()) images(end);
+      return;
+    }
+    const auto &row=shelf[index];
+    if (shelfManaging) {
+      if (temporary || !shelfIndexHealthy) return;
+      shelfEditTarget=row;
+      p.form(ui::Workspace::shelfEdit,L"整理  /  "+row.file.filename().wstring(),L"",
+             wide(row.labels.name),wide(row.labels.group));
+    } else shelfCopy(row.file);
     return;
   }
   if (toolPage == 0) {
@@ -822,7 +933,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.8.0 Preview",
+          4, L"Clipvionyx  0.9.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -1052,6 +1163,23 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if (p.page==ui::Workspace::shelfEdit) {shelfEditCommand(id);return;}
+  if (p.page==ui::Workspace::shelfFilter) {
+    if (id==90) {images(shelfStart);return;}
+    if (id==91) {
+      auto value=utf8(p.field(0));
+      if (!ui::image_shelf::field(value,ui::image_shelf::maxLabel)) {
+        p.notify(L"絞り込みは240バイト以内で入力してください");return;
+      }
+      shelfQuery=std::move(value);
+    } else if (id==92) shelfQuery.clear();
+    else return;
+    images();
+    return;
+  }
+  if (id==90 && p.page==6 && toolPage==7) {
+    shelfManaging=false; shelfEditTarget.reset(); returnList(); return;
+  }
   if (p.page==ui::Workspace::calendar) {
     if(id==90){menu(5);return;}
     if(id==92||id==93){if(p.visibleMonth.step(id==92?-1:1))showMonth();return;}

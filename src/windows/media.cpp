@@ -25,13 +25,13 @@ struct Handle {
       CloseHandle(file);
   }
 };
-Bytes load_file(const fs::path &path) {
+Bytes load_file(const fs::path &path, std::size_t maxBytes) {
   safe(path);
   Handle h{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
   LARGE_INTEGER size{};
   require(GetFileSizeEx(h.file, &size) && size.QuadPart >= 0 &&
-              size.QuadPart <= 160 * 1024 * 1024,
+              static_cast<std::uint64_t>(size.QuadPart) <= maxBytes,
           Error::io);
   Bytes data(size_t(size.QuadPart));
   DWORD n = 0;

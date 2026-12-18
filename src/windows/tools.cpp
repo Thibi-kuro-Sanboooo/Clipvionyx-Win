@@ -1,4 +1,5 @@
 #include "tools.hpp"
+#include "image_shelf_io.hpp"
 #include <cmath>
 #include "../core/assets.hpp"
 #include "../core/processing.hpp"
@@ -125,6 +126,15 @@ void backupData(const fs::path &dir, bool restore) {
   if (fs::exists(shelf)) {
     require(!(GetFileAttributes(shelf.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
     fs::create_directory(temp / L"ImageSnippets");
+    // Same snapshot slot as shelf edits; do not lose label metadata on restore.
+    const auto meta=shelf / ui::image_shelf::fileName;
+    const auto metaAttributes=GetFileAttributesW(meta.c_str());
+    if (metaAttributes!=INVALID_FILE_ATTRIBUTES) {
+      require(ui::image_shelf::regular(metaAttributes),Error::denied);
+      fs::copy_file(meta,temp / L"ImageSnippets" / ui::image_shelf::fileName);
+    } else {
+      require(GetLastError()==ERROR_FILE_NOT_FOUND,Error::io);
+    }
     for (auto &e : fs::directory_iterator(shelf))
       if (e.path().extension() == L".png" && e.is_regular_file()) {
         require(!(GetFileAttributes(e.path().c_str()) &

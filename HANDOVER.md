@@ -1,5 +1,10 @@
 # HANDOVER — Clipvionyx-Win
 
+## v0.9.0 Preview / 第8回
+- 基準: v0.8.0 配布ソース `9485f4ad7c256197f1df6bc1e3bbebf9db84caca`、文書追記 `d19614b8782b77f557e2f421b24cd02d05573c5b`。管理追補の既存機能・難所・対象外条件を継承。
+- 画像定型の名前と分類の管理、絞り込みを追加。元PNGと既存のカレンダー、検索、履歴DB、従来のコピー操作は維持。詳細は [設計意図](docs/DESIGN-INTENT.md)、[受入計画](docs/TEST-PLAN.md)。
+- 管理中はクリックしてもコピーしない。編集、検証、描画が完了したという意味ではない。MSVC 14.44 / SDK 26100を前提とする従来のBuildKit。Windows実行、WinRT/OCR、IME・DPIの受入は未確認。削除、並べ替え、ページ横断選択、新規画像変換、受信D&Dに着手していない。
+
 [第6回の製品コミット・完全BuildKit／ソース・SHA-256・独立検証記録](docs/VERIFICATION-0.8.0.md)。製品ソース: 9485f4ad7c256197f1df6bc1e3bbebf9db84caca。Windows実行未確認。
 ## v0.8.0 Preview / 第6回
 管理指示 a86b856371ff671bc61a9fffbc1925409f1598ca、引継起点4b9c2664a0db858743a20cd98f9e97f32150cef0。前回配布6aed7f7bb3d67535348a32d49818795cbd695f93以降は検証・引き継ぎ文書のみ。CLIP-012と履歴のカレンダーからの日付検索。実機の受入判定、正式Stableは行わない。

@@ -1,4 +1,5 @@
 #include "tools.hpp"
+#include "image_shelf_io.hpp"
 #include "../../src/core/assets.hpp"
 #include <objbase.h>
 #include <cstdio>
@@ -69,15 +70,38 @@ int main() {
   CHECK(!store->append(event).index());
   CHECK(fs::exists(file));
   CHECK(std::get<1>(store->snippets({})).size() == 1);
+  namespace shelf = ui::image_shelf;
+  const auto shelfRoot=root / L"ImageSnippets";
+  const auto fixtureName=L"画像 一.png";
+  CHECK(fs::create_directory(shelfRoot));
+  CHECK(shelf::readCatalog(shelfRoot)==shelf::Catalog{});
+  auto shelfImage=encode(image,false);
+  atomic_save(shelfRoot / fixtureName,shelfImage);
+  auto encoded=shelf::encode({{utf8(fixtureName),{"表示名","分類"}}});
+  CHECK(encoded);
+  const Bytes indexBytes(encoded->begin(),encoded->end());
+  const auto indexFile=shelfRoot / shelf::fileName;
+  atomic_save(indexFile,Bytes{0xff},true);
+  CHECK(!shelf::readCatalog(shelfRoot));
+  CHECK(load_file(indexFile)==Bytes{0xff});
+  atomic_save(indexFile,indexBytes,true);
+  CHECK(shelf::readCatalog(shelfRoot)->at(utf8(fixtureName)).group=="分類");
   backupData(dir, false);
   backupData(dir, true);
+  bool restored=false;
   for (auto &e : fs::directory_iterator(root))
     if (e.path().filename().wstring().starts_with(L"Restored-")) {
+      restored=true;
+      auto out=e.path() / L"ImageSnippets";
+      CHECK(load_file(out / fixtureName)==shelfImage);
+      CHECK(load_file(out / shelf::fileName)==indexBytes);
       Library copy(e.path() / "data");
       auto db = std::get<1>(open_store(utf8(copy.dir.native()), &copy));
       CHECK(std::get<Image>(std::get<1>(db->read(2)).payload).bytes ==
             image.bytes);
     }
+  CHECK(restored && load_file(indexFile)==indexBytes &&
+        load_file(shelfRoot / fixtureName)==shelfImage);
   CHECK(store->erase(2).index() && !fs::exists(file) &&
         fs::is_empty(dir / "thumbnails"));
   CHECK(store->append(event).index() && fs::exists(file));

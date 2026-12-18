@@ -4,6 +4,7 @@
 #include <clipvionyx/core/ocr_index.hpp>
 #include "text_batch.hpp"
 #include "tools.hpp"
+#include "image_shelf_io.hpp"
 #include "local_translation.hpp"
 #include <sstream>
 #include <algorithm>
