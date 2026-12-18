@@ -340,11 +340,14 @@ bool Panel::render(HDC dc, int w, int h) {
       }
       for(int day=1;day<=m.count();++day) {
         const auto cell=grid.calendarDay(start+day-1);
-        button(cell.x,cell.y,cell.w,150+day,std::to_wstring(day));
+        button(cell.x,cell.y,cell.w,150+day,std::to_wstring(day),calendarCounts && (*calendarCounts)[day]>0);
       }
       auto b=grid.action(0,3,0);button(b.x,b.y,b.w,92,L"前の月");
       b=grid.action(1,3,0);button(b.x,b.y,b.w,93,L"翌月");
       b=grid.action(2,3,0);button(b.x,b.y,b.w,94,L"日付を解除");
+      b=grid.action(0,3,1);button(b.x,b.y,b.w,95,L"今日");
+      b=grid.action(1,3,1);button(b.x,b.y,b.w,96,L"昨日");
+      b=grid.action(2,3,1);button(b.x,b.y,b.w,97,L"直近7日");
     } else if (page == ui::Workspace::consent) {
       block(16,99,grid.content(),250,soft);
       label(L"新しい画像だけを端末内の Windows OCR で解析します。",30,116,W-60,26,15,fg,true);
@@ -688,6 +691,9 @@ bool Panel::key(int k) {
   if (rangeGesture) {
     if (k == VK_ESCAPE) cancelRange();
     return true;
+  }
+  if(!page&&!detail&&tab<3&&!batch.active()&&ctrl&&k=='D'&&GetKeyState(VK_SHIFT)>=0&&GetKeyState(VK_MENU)>=0){
+    action(188);return true;
   }
   if (!page && !detail && tab < 3 && ctrl && k == 'A') {
     action(141);

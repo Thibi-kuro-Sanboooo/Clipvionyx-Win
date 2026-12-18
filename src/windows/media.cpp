@@ -273,9 +273,13 @@ Image Library::thumb(Store &db, Id id) {
   atomic_save(path, disk(miniature), true);
   return miniature;
 }
-Bytes encode(const Image &src, bool jpeg, int quality) {
+// Input is the owned top-down BGRA raster produced by WIC. Encoding directly
+// avoids discarding alpha by decoding a legacy BI_RGB header a second time.
+static Bytes encodeRaster(Image im, bool jpeg, int quality,bool pinnedPng) {
   require(!jpeg || (quality >= 1 && quality <= 100));
-  auto im = raster(src);
+  require(im.format==Encoding::dib && im.width && im.height &&
+          uint64_t(im.width)*im.height<=32000000 &&
+          im.bytes.size()==40+uint64_t(im.width)*im.height*4);
   ComPtr<IWICImagingFactory> f;
   ComPtr<IStream> stream;
   ComPtr<IWICBitmapEncoder> encoder;
@@ -284,7 +288,8 @@ Bytes encode(const Image &src, bool jpeg, int quality) {
   ok(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                       IID_PPV_ARGS(&f)));
   ok(CreateStreamOnHGlobal(nullptr, TRUE, &stream));
-  ok(f->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng,
+  if(pinnedPng) ok(CoCreateInstance(CLSID_WICPngEncoder,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&encoder)));
+  else ok(f->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng,
                       nullptr, &encoder));
   ok(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache));
   ok(encoder->CreateNewFrame(&frame, &options));
@@ -300,6 +305,9 @@ Bytes encode(const Image &src, bool jpeg, int quality) {
   ok(frame->SetSize(im.width, im.height));
   auto fmt = jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
   ok(frame->SetPixelFormat(&fmt));
+  if (!jpeg && IsEqualGUID(fmt,GUID_WICPixelFormat32bppRGBA)) {
+    for(size_t i=40;i<im.bytes.size();i+=4)std::swap(im.bytes[i],im.bytes[i+2]);
+  } else require(IsEqualGUID(fmt,jpeg?GUID_WICPixelFormat24bppBGR:GUID_WICPixelFormat32bppBGRA),Error::unsupported);
   auto p = im.bytes.data() + 40;
   auto n = im.width * im.height;
   if (jpeg)
@@ -318,5 +326,11 @@ Bytes encode(const Image &src, bool jpeg, int quality) {
   ok(stream->Read(data.data(), ULONG(data.size()), &got));
   require(got == data.size());
   return data;
+}
+Bytes encodeImportPng(Image im) {
+  return encodeRaster(std::move(im),false,0,true);
+}
+Bytes encode(const Image &src, bool jpeg, int quality) {
+  return encodeRaster(raster(src),jpeg,quality,false);
 }
 } // namespace clipvionyx

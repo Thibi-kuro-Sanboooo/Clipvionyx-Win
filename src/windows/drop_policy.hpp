@@ -49,12 +49,16 @@ inline bool sameFile(std::uint32_t vol1,std::uint32_t hi1,std::uint32_t lo1,
                      std::uint32_t vol2,std::uint32_t hi2,std::uint32_t lo2) {
  return (hi1||lo1)&&vol1==vol2&&hi1==hi2&&lo1==lo2;
 }
-enum class Type { metadata, png, jpeg };
+enum class Type { metadata, png, jpeg, bmp, unsupportedImage };
 inline Type type(std::wstring_view name) {
   auto dot=name.rfind(L'.');
   if(dot==name.npos)return Type::metadata;
   auto ext=name.substr(dot);
-  return asciiEqual(ext,L".png")?Type::png:(asciiEqual(ext,L".jpg")||asciiEqual(ext,L".jpeg"))?Type::jpeg:Type::metadata;
+  if(asciiEqual(ext,L".png"))return Type::png;
+  if(asciiEqual(ext,L".jpg")||asciiEqual(ext,L".jpeg")||asciiEqual(ext,L".jpe"))return Type::jpeg;
+  if(asciiEqual(ext,L".bmp"))return Type::bmp;
+  for(auto e:{L".gif",L".tif",L".tiff",L".dib",L".webp",L".avif",L".heic",L".heif",L".svg",L".svgz",L".ico",L".cur",L".jfif",L".jxl",L".apng",L".jp2",L".psd",L".raw",L".dng",L".tga",L".emf",L".wmf"})if(asciiEqual(ext,e))return Type::unsupportedImage;
+  return Type::metadata;
 }
 inline bool fits(std::uint64_t size,std::uint64_t used) {return used<=total_bytes&&size<=total_bytes-used;}
 inline bool dimensions(std::uint32_t w,std::uint32_t h) {return w&&h&&std::uint64_t(w)*h<=max_pixels;}

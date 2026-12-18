@@ -1,5 +1,8 @@
 #pragma once
 #include <chrono>
+#include <array>
+#include <vector>
+#include <algorithm>
 #include <cstdint>
 #include <ctime>
 #include <optional>
@@ -43,5 +46,20 @@ inline std::optional<std::pair<std::int64_t,std::int64_t>> localBounds(Month m,i
 
   if(a<0 || b<=a) return {};
   return std::pair<std::int64_t,std::int64_t>{std::int64_t(a)*1000,std::int64_t(b)*1000};
+}
+using Counts=std::array<std::uint64_t,32>;
+struct Bucket { std::int64_t start,end; int day; };
+struct MonthRange {
+ std::vector<Bucket> days;
+ explicit MonthRange(Month m) {for(int d=1;d<=m.count();++d)if(auto b=localBounds(m,d))days.push_back({b->first,b->second,d});}
+ void add(Counts& c,std::int64_t stamp) const {
+   auto i=std::upper_bound(days.begin(),days.end(),stamp,[](auto s,const Bucket& d){return s<d.start;});
+   if(i!=days.begin()){--i;if(stamp<i->end)++c[i->day];}
+ }
+};
+inline std::pair<Month,int> offset(Month m,int d,int delta){
+ using namespace std::chrono;
+ auto v=year_month_day{sys_days{m.value()/unsigned(d)}+days{delta}};
+ return {{int(v.year()),int(unsigned(v.month()))},int(unsigned(v.day()))};
 }
 } // namespace clipvionyx::calendar

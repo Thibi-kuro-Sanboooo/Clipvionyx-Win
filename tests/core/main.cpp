@@ -145,6 +145,20 @@ void policySuite(const std::string &);
 void collectionSuite(const std::string &);
 void ocrSuite(const std::string &);
 void recovery(const std::string &);
+void calendarStore(const std::string& dir) {
+ auto db=ok(open_store(dir));calendar::Month m{2024,2};
+ auto bounds=*calendar::localBounds(m,29);
+ auto put=[&](Millis stamp,Payload data){auto e=event(std::move(data));e.utc_ms=stamp;return ok(db->append(e)).id;};
+ ok(db->pin(put(bounds.first,"pinned"),true));put(bounds.second-1,"other");put(bounds.second,"next month");
+ put(bounds.first-1,"day before");put(bounds.first,dib(7,2,2));
+ auto c=ok(db->counts(Kind::text,m));CHECK(c[29]==2&&c[28]==1&&c[1]==0);
+ CHECK(ok(db->counts(Kind::image,m))[29]==1&&ok(db->counts(Kind::files,m))[29]==0);
+ Query q{"pin"};q.since=bounds.first;q.until=bounds.second;CHECK(ok(db->list(Kind::text,q)).size()==1);
+ db.reset();db=ok(open_store(dir));CHECK(ok(db->counts(Kind::text,m))==c);
+ auto shifted=calendar::offset({2024,3},1,-1);CHECK(shifted.first.month==2&&shifted.second==29);
+ auto week=calendar::offset({2026,1},1,-6);CHECK(week.first.year==2025&&week.first.month==12&&week.second==26);
+ CHECK(failed(db->counts(Kind::text,{2024,13}),Error::invalid));
+}
 void dropStore(const std::string& dir) {
  auto db=ok(open_store(dir));
  auto put=[&](Payload payload){return db->append({1,0,"Clipvionyx Drop",Origin::drop,std::move(payload)});};
@@ -272,6 +286,8 @@ int main(int argc, char **argv) {
       searchSuite(path(dir));
     else if (suite == "scale")
       scale(path(dir));
+    else if (suite == "calendar_store")
+      calendarStore(path(dir));
     else if (suite == "drop_store")
       dropStore(path(dir));
     else if (suite == "text_batch")

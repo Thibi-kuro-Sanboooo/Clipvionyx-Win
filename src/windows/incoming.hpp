@@ -7,7 +7,8 @@
 namespace clipvionyx::incoming {
 struct Batch {
  std::vector<Payload> entries;
- std::vector<std::wstring> names; // short-lived local confirmation only
+ struct Preview {std::wstring name, detail;};
+ std::vector<Preview> preview;
  unsigned duplicates{}, skipped{}, images{}, metadata{};
 };
 // The caller owns this registration for the lifetime of the HWND; no drag object

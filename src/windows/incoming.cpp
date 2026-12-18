@@ -5,6 +5,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <cstring>
 namespace clipvionyx::incoming {
 using detail::require;
@@ -84,7 +85,10 @@ File checked(const std::wstring& p,DWORD access,bool directory) {
  if(directory)require((info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0,Error::denied);
  return file;
 }
-Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<bool()>& cancelled) {
+using Identity=std::array<DWORD,3>;
+struct Duplicate{};
+Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<bool()>& cancelled,
+                const std::vector<Identity>& prior,Identity& id) {
  require(pol::path(p)&&GetDriveTypeW(p.substr(0,3).c_str())==DRIVE_FIXED,Error::denied);
  // Hold each ancestor without FILE_SHARE_DELETE until the actual leaf handle
  // is acquired. Reject reparse points and offline/recall placeholders.
@@ -95,6 +99,8 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
  auto kind=pol::type(name);
  auto meta=checked(p,FILE_READ_ATTRIBUTES,false); BY_HANDLE_FILE_INFORMATION info{};
  require(GetFileInformationByHandle(meta.h,&info),Error::denied);
+ id={info.dwVolumeSerialNumber,info.nFileIndexHigh,info.nFileIndexLow};
+ if((id[1]||id[2])&&std::find(prior.begin(),prior.end(),id)!=prior.end())throw Duplicate{};
  auto folder=bool(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY);
  auto size=(std::uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
  if(kind==pol::Type::metadata||folder) {
@@ -102,7 +108,9 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
    return Files{Operation::unknown,{{path,title,folder?FileType::folder:FileType::file,
                   folder?std::nullopt:std::optional<std::uint64_t>{size}}}};
  }
- require(size>=4&&size<=pol::max_bytes&&pol::fits(size,used),Error::full);
+ require(kind!=pol::Type::unsupportedImage,Error::unsupported);
+ require(size>=4,Error::invalid);
+ require(size<=pol::max_bytes&&pol::fits(size,used),Error::full);
  // Writers must not mutate the bytes between preview and commit. Only
  // supported image candidates are opened for content; confirm their signature.
  File binary(CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
@@ -119,7 +127,14 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
  BYTE sig[4]{}; DWORD got{};
  require(ReadFile(binary.h,sig,4,&got,nullptr)&&got==4,Error::io);
  bool png=kind==pol::Type::png;
- require(png?!memcmp(sig,"\x89PNG",4):(sig[0]==0xff&&sig[1]==0xd8&&sig[2]==0xff),Error::invalid);
+ const CLSID* cls=nullptr; bool signature=false;
+ switch(kind){
+ case pol::Type::png: cls=&CLSID_WICPngDecoder;signature=!memcmp(sig,"\x89PNG",4);break;
+ case pol::Type::jpeg: cls=&CLSID_WICJpegDecoder;signature=sig[0]==0xff&&sig[1]==0xd8&&sig[2]==0xff;break;
+ case pol::Type::bmp: cls=&CLSID_WICBmpDecoder;signature=sig[0]=='B'&&sig[1]=='M';break;
+ default:throw Failure{Error::unsupported};
+ }
+ require(signature,Error::invalid);
  require(!cancelled||!cancelled(),Error::denied);
  Bytes bytes(size,0);memcpy(bytes.data(),sig,4);
  require(ReadFile(binary.h,bytes.data()+4,DWORD(size-4),&got,nullptr)&&got==size-4,Error::io);
@@ -128,8 +143,8 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
  auto check=[](HRESULT hr){require(SUCCEEDED(hr),Error::invalid);};
  check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic)));
  check(wic->CreateStream(&stream));check(stream->InitializeFromMemory(bytes.data(),DWORD(bytes.size())));
- // Select the platform PNG/JPEG decoder, not an extension-provided handler.
- check(CoCreateInstance(png?CLSID_WICPngDecoder:CLSID_WICJpegDecoder,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dec)));
+ // Fixed platform codec, no arbitrary/shell handlers or auto-download.
+ require(SUCCEEDED(CoCreateInstance(*cls,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dec))),Error::unsupported);
  check(dec->Initialize(stream.Get(),WICDecodeMetadataCacheOnDemand));
  check(dec->GetFrame(0,&frame));UINT w=0,h=0;check(frame->GetSize(&w,&h));
  auto rasterBytes=40+uint64_t(w)*h*4;
@@ -137,7 +152,15 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
  auto decoded=dib32(w,h);check(wic->CreateFormatConverter(&cv));
  check(cv->Initialize(frame.Get(),GUID_WICPixelFormat32bppBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
  check(cv->CopyPixels(nullptr,w*4,w*h*4,decoded.bytes.data()+40));
- if(!png)return decoded;
+ if(kind==pol::Type::jpeg)return decoded; // unchanged JPEG storage
+ if(!png){
+   if(cancelled&&cancelled())throw Failure{Error::denied};
+   auto compressed=encodeImportPng(std::move(decoded));
+   require(pol::fits(compressed.size(),used),Error::full);
+   auto im=parse_image(compressed,Encoding::png);
+   require(im&&im->width==w&&im->height==h,Error::invalid);
+   return std::move(*im);
+ }
  auto im=parse_image(bytes,Encoding::png);require(im&&im->width==w&&im->height==h,Error::invalid);return std::move(*im);
 }
 } // namespace
@@ -147,18 +170,27 @@ bool Registration::bind(HWND w,std::function<bool()> a,std::function<bool(std::v
  if(FAILED(hr))return false;hwnd=w;return true;
 }
 Batch prepare(const std::vector<std::wstring>& paths,const std::function<bool()>& cancelled) {
- Batch b;std::vector<std::wstring> seen;std::uint64_t used=0;
+ Batch b;std::vector<std::wstring> seen;std::vector<Identity> ids;std::uint64_t used=0;
  if(paths.empty()||paths.size()>pol::max_items)return b;
  for(auto& p:paths){
   if(cancelled&&cancelled())return {};
-  if(std::any_of(seen.begin(),seen.end(),[&](auto& v){return v==p;})){++b.duplicates;continue;}
+  auto name=p.substr(p.rfind(L'\\')+1);
+  auto duplicate=[&]{++b.duplicates;b.preview.push_back({name,L"重複のため除外"});};
+  if(std::any_of(seen.begin(),seen.end(),[&](auto& v){return v==p;})){duplicate();continue;}
   seen.push_back(p);
   try {
-   auto entry=readOne(p,used,cancelled);
+   Identity id{};auto entry=readOne(p,used,cancelled,ids,id);ids.push_back(id);
    if(auto im=std::get_if<Image>(&entry)){used+=im->bytes.size();++b.images;}else ++b.metadata;
-   b.names.push_back(p.substr(p.rfind(L'\\')+1));
+   b.preview.push_back({name,std::holds_alternative<Image>(entry)?L"画像本体 → 画像履歴":L"パス情報のみ → ファイル履歴"});
    b.entries.push_back(std::move(entry));
-  } catch(const Failure&){++b.skipped;}
+  } catch(const Duplicate&){duplicate();}
+  catch(const Failure& e){++b.skipped;
+    const wchar_t* reason=e.code==Error::full?L"画像サイズ・画素数・合計の上限":
+       e.code==Error::denied?L"パス・アクセス権・配置が対象外":
+       e.code==Error::unsupported?L"未対応の画像形式、または標準コーデックなし":
+       e.code==Error::invalid?L"形式が一致しないか画像が破損":L"読み取りまたは画像変換に失敗";
+    b.preview.push_back({name,L"保存しません："+std::wstring(reason)});
+  }
  }
  return b;
 }

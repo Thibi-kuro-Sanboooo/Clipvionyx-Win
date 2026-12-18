@@ -241,9 +241,33 @@ Millis dayStart=0,dayEnd=0;
 calendar::Month selectedMonth;
 int selectedDay=0;
 void clearDate() {dayStart=dayEnd=0;selectedDay=0;p.dateFilterLabel.clear();}
+void openCalendar() {
+  if(selectedDay)p.visibleMonth=selectedMonth;
+  else {SYSTEMTIME local{};GetLocalTime(&local);p.visibleMonth={local.wYear,local.wMonth};}
+  showMonth();
+}
 void showMonth() {
-  p.form(ui::Workspace::calendar,std::to_wstring(p.visibleMonth.year)+L" 年  "+
-                                std::to_wstring(p.visibleMonth.month)+L" 月   /   履歴を検索");
+  const auto month=p.visibleMonth; const int tab=p.tab;
+  p.calendarCounts.reset();
+  auto title=std::to_wstring(month.year)+L" 年 "+std::to_wstring(month.month)+L" 月";
+  p.form(ui::Workspace::calendar,title+L" / 件数を確認中");
+  const auto epoch=p.workspace.epoch;
+  auto apply=[this,epoch,title](Result<calendar::Counts> counts){
+    if(closing||p.page!=ui::Workspace::calendar||p.workspace.epoch!=epoch)return;
+    if(auto c=std::get_if<calendar::Counts>(&counts)){
+      p.calendarCounts=*c;p.heading=title+L" / 色付き＝履歴あり";
+    } else p.heading=title+L" / 件数取得不可";
+    p.refresh();
+  };
+  if(temporary){ // no database lookup or persisted temporary metadata
+    calendar::Counts c{};calendar::MonthRange r(month);
+    for(const auto& [id,e]:memory)if(int(e->payload.index())==tab)r.add(c,e->utc_ms);
+    apply(c);return;
+  }
+  if(!worker.list([apply,month,tab](Store& db)->Action {
+    auto value=db.counts(Kind(tab),month);
+    return [apply,value]{apply(value);};
+  }))apply(Failure{Error::busy});
 }
 int period = 0;
 unsigned minChars = 0;
@@ -533,7 +557,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.11.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.12.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -1037,7 +1061,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.11.0 Preview",
+          4, L"Clipvionyx  0.12.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -1214,9 +1238,7 @@ void option(int i) {
     }
     if(i==1 && temporary){p.notify(L"一時履歴はピン留めできません");return;}
     if (i == 9 && p.tab!=3) {
-      if(selectedDay) p.visibleMonth=selectedMonth;
-      else {SYSTEMTIME local{};GetLocalTime(&local);p.visibleMonth={local.wYear,local.wMonth};}
-      showMonth();return;
+      openCalendar();return;
     }
     if (i == 8) { strictSearch=!strictSearch; before[p.tab]=0; pages[p.tab].clear(); returnList(); return; }
     if (i == 6 || i == 7) {
@@ -1269,17 +1291,29 @@ Action ack(Ack result, std::wstring text) {
 }
 void command(int id) {
   if(dropPage()){
+    if(dropResult){
+      if(id==90){cancelDrop();returnList();return;}
+      int i=id-200;if(i<0||size_t(i)>=dropLinks.size())return;
+      auto dest=dropLinks[i];cancelDrop();
+      if(dest==-1){openDrop();return;}
+      if(dest>=0){
+        p.tab=dest;before[dest]=0;pages[dest].clear();sourceFilter.clear();period=0;minChars=0;pinnedOnly=false;clearDate();
+        p.muting=true;SetWindowText(p.search,L"");p.muting=false;
+      }
+      returnList();return;
+    }
     if(id==200){if(stagedDrop)commitDrop();return;}
     if(id==201||id==90){cancelDrop();returnList();return;}
     if(stagedDrop&&id>=202){
-      auto count=std::min(std::size_t(8),stagedDrop->names.size()-dropOffset);
+      auto count=std::min(std::size_t(8),stagedDrop->preview.size()-dropOffset);
       if(id==202+int(count)&&dropOffset>=8){dropOffset-=8;reviewDrop();}
-      else if(id==203+int(count)&&dropOffset+count<stagedDrop->names.size()){dropOffset+=count;reviewDrop();}
-      else if(id<202+int(count))p.notify(stagedDrop->names[dropOffset+id-202]);
+      else if(id==203+int(count)&&dropOffset+count<stagedDrop->preview.size()){dropOffset+=count;reviewDrop();}
+      else if(id<202+int(count))p.notify(stagedDrop->preview[dropOffset+id-202].detail);
     }
     return;
   }
-  if(id==171||id==172){turnPage(id==172,true);return;}
+  if(!p.page&&!p.detail&&p.tab<3&&!p.batch.active()&&id==188){openCalendar();return;}
+  if(!p.page&&(id==171||id==172)){turnPage(id==172,true);return;}
   if (p.page==ui::Workspace::shelfEdit) {shelfEditCommand(id);return;}
   if (p.page==ui::Workspace::shelfFilter) {
     if (id==90) {images(shelfStart);return;}
@@ -1299,17 +1333,49 @@ void command(int id) {
     shelfRemoved=false; shelfManaging=false; shelfEditTarget.reset(); returnList(); return;
   }
   if (p.page==ui::Workspace::calendar) {
+    bool requestCount=false;
     if(id==90){menu(5);return;}
     if(id==92||id==93){if(p.visibleMonth.step(id==92?-1:1))showMonth();return;}
     if(id==94) clearDate();
     else {
-      auto bounds=calendar::localBounds(p.visibleMonth,id-150);
+      calendar::Month chosen=p.visibleMonth;int day=id-150;
+      std::optional<std::pair<Millis,Millis>> endToday;
+      if(id>=95&&id<=97){
+        SYSTEMTIME t{};GetLocalTime(&t);calendar::Month m{t.wYear,t.wMonth};
+        auto date=calendar::offset(m,t.wDay,id==95?0:id==96?-1:-6);
+        chosen=date.first;day=date.second;
+        if(id==97){endToday=calendar::localBounds(m,t.wDay);if(!endToday)return;}
+      }
+      auto bounds=calendar::localBounds(chosen,day);
       if(!bounds){p.notify(L"この日付の範囲を決定できません");return;}
-      dayStart=bounds->first;dayEnd=bounds->second;selectedMonth=p.visibleMonth;selectedDay=id-150;period=0;
+      dayStart=bounds->first;dayEnd=endToday?endToday->second:bounds->second;selectedMonth=chosen;selectedDay=day;period=0;
       p.dateFilterLabel=L"日付: "+std::to_wstring(selectedMonth.year)+L"/"+
-        std::to_wstring(selectedMonth.month)+L"/"+std::to_wstring(selectedDay)+L"  /  絞り込みから解除";
+        std::to_wstring(selectedMonth.month)+L"/"+std::to_wstring(selectedDay);
+      if(endToday)p.dateFilterLabel+=L" から今日まで";
+      else if(p.calendarCounts && chosen.year==p.visibleMonth.year && chosen.month==p.visibleMonth.month)
+        p.dateFilterLabel+=std::wstring(L"（")+std::array<const wchar_t*,3>{L"テキスト",L"画像",L"ファイル"}[p.tab]+L" "+std::to_wstring((*p.calendarCounts)[day])+L"件）";
+      else requestCount=true;
+      p.dateFilterLabel+=L" / 日付絞り込み";
     }
-    before[p.tab]=0;pages[p.tab].clear();returnList();return;
+    before[p.tab]=0;pages[p.tab].clear();returnList();
+    if(requestCount){
+      const auto m=selectedMonth;const int day=selectedDay,tab=p.tab;
+      const auto start=dayStart,end=dayEnd;const bool ram=temporary;
+      auto apply=[this,start,end,day,tab,ram](const Result<calendar::Counts>& c){
+        if(closing||dayStart!=start||dayEnd!=end||temporary!=ram||p.tab!=tab)return;
+        if(const auto* v=std::get_if<calendar::Counts>(&c)){
+          const auto cut=p.dateFilterLabel.find(L" / ");
+          if(cut!=p.dateFilterLabel.npos)p.dateFilterLabel.resize(cut);
+          p.dateFilterLabel+=std::wstring(L" / ")+std::array<const wchar_t*,3>{L"テキスト",L"画像",L"ファイル"}[tab]+L" "+std::to_wstring((*v)[day])+L"件";p.refresh();
+        }
+      };
+      if(ram){calendar::MonthRange r(m);calendar::Counts c{};
+        for(const auto& [id,e]:memory)if(int(e->payload.index())==tab)r.add(c,e->utc_ms);apply(c);}
+      else worker.submit([m,tab,apply](Store& db)->Action{
+        auto c=db.counts(Kind(tab),m);return [c,apply]{apply(c);};
+      });
+    }
+    return;
   }
   if (p.page == ui::Workspace::shortcut) { chooseShortcut(id); return; }
   if (p.page == ui::Workspace::consent) {

@@ -122,6 +122,18 @@ public:
     if (pictures)
       collect(db, *pictures, gcCursor);
   }
+  Result<calendar::Counts> counts(Kind kind,calendar::Month month) override {
+    return guard([&]{
+      calendar::MonthRange r(month);
+      require(!r.days.empty() && int(kind)>=0 && int(kind)<=2);
+      // Read only timestamps. Existing indexes cover the month's unpinned rows
+      // and the selected kind's pinned subset. No migration, idle scan or cache.
+      Statement q(db,"SELECT stamp FROM history INDEXED BY expiry WHERE pinned=0 AND kind=?1 AND stamp>=?2 AND stamp<?3 "
+                     "UNION ALL SELECT stamp FROM history INDEXED BY oldest WHERE kind=?1 AND pinned=1 AND stamp>=?2 AND stamp<?3",
+                     int(kind),r.days.front().start,r.days.back().end);
+      calendar::Counts c{};while(q.next())r.add(c,q.num());return c;
+    });
+  }
   Result<std::string> picture(Id id) override {
     return guard([&] {
       require(pictures != nullptr, Error::unsupported);

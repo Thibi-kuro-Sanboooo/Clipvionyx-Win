@@ -1,5 +1,7 @@
 # HANDOVER — Clipvionyx-Win
 
+0.12.0 Preview。現行ビルド手順はBUILDING.md、受入手順はdocs/ROUND12-ACCEPTANCE.md。実使用データではなく、空の別フォルダーと合成画像で試す。
+
 ## v0.11.0 Preview
 [配布ソース・検証結果・SHA-256](docs/VERIFICATION-0.11.0.md)。新規BuildKit展開のLinux試験19/19合格。10万件の検索p95は同条件での旧版再測定より増加。前回配布時の数値と区別し、Windowsでの計測は未実施。
 

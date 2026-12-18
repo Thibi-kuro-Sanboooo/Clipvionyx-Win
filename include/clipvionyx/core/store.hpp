@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <clipvionyx/core/calendar.hpp>
 #include <memory>
 #include <optional>
 #include <string>
@@ -105,6 +106,7 @@ public:
   virtual Ack annotateCaptured(Id, const std::string &) = 0;
   virtual Ack append(const Event &) = 0;
   virtual Result<std::vector<Row>> list(Kind, const Query &) = 0;
+  virtual Result<calendar::Counts> counts(Kind,calendar::Month) = 0;
   virtual Result<Event> read(Id) = 0;
   virtual Ack pin(Id, bool) = 0;
   virtual Ack clear_history() = 0;

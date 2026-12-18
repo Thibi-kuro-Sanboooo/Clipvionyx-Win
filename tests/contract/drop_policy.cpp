@@ -13,6 +13,10 @@ int main(){
  TEST(sameFile(1,2,3,1,2,3)&&!sameFile(1,2,3,1,2,4)&&!sameFile(1,0,0,1,0,0)&&!sameFile(1,2,3,2,2,3));
  TEST(type(L"Pic.JPEG")==Type::jpeg&&type(L".PnG")==Type::png&&type(L"声.zip")==Type::metadata);
  TEST(type(L"pic.png.txt")==Type::metadata);
+ TEST(type(L"PHOTO.BmP")==Type::bmp&&type(L"PHOTO.GIF")==Type::unsupportedImage);
+ TEST(type(L"photo.tif")==Type::unsupportedImage&&type(L"photo.TIFF")==Type::unsupportedImage);
+ TEST(type(L"photo.WebP")==Type::unsupportedImage&&type(L"photo.AVIF")==Type::unsupportedImage);
+ TEST(type(L"photo.BMP.zip")==Type::metadata);
  TEST(dimensions(4000,2000)&&!dimensions(4001,2000)&&!dimensions(0,1)&&!dimensions(UINT32_MAX,UINT32_MAX));
  TEST(fits(0,total_bytes)&&!fits(1,total_bytes)&&!fits(UINT64_MAX,1)&&!fits(0,total_bytes+1));
 }

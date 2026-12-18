@@ -42,6 +42,7 @@ struct Panel {
   float zoom = 0, offsetX = 0, offsetY = 0;
   ui::Workspace workspace;
   calendar::Month visibleMonth;
+  std::optional<calendar::Counts> calendarCounts;
   std::wstring dateFilterLabel;
   std::wstring ocrOrigin, translationStatus;
   bool editorMenu = false, copyKeys = false;
