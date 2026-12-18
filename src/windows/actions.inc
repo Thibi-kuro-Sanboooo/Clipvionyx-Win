@@ -533,7 +533,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.10.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.11.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -570,7 +570,8 @@ void menu(int kind) {
                  {L"サムネイルを消去", L"次の表示時に再生成"},
                  {L"画像の定型文", L"画像ライブラリを開く"},
                  {L"設定へ", L"一般・外観・保存"},
-                 {L"全履歴の削除…", L"ピンを含む保存履歴"}};
+                 {L"全履歴の削除…", L"ピンを含む保存履歴"},
+                 {L"ファイルのドロップ受付",L"画像取り込み・パス情報の記録"}};
   } else if (kind == 4) {
     bool on = startup(false, false);
     p.options = {{on ? L"自動起動を解除" : L"自動起動を有効化",
@@ -1036,7 +1037,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.10.0 Preview",
+          4, L"Clipvionyx  0.11.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -1154,6 +1155,7 @@ void option(int i) {
     return;
   }
   if (toolPage == 3) {
+    if(i==7){openDrop();return;}
     if (i == 6) {
       toolPage = 8;
       p.options = {{L"キャンセル", L"履歴を保持"},
@@ -1266,6 +1268,17 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if(dropPage()){
+    if(id==200){if(stagedDrop)commitDrop();return;}
+    if(id==201||id==90){cancelDrop();returnList();return;}
+    if(stagedDrop&&id>=202){
+      auto count=std::min(std::size_t(8),stagedDrop->names.size()-dropOffset);
+      if(id==202+int(count)&&dropOffset>=8){dropOffset-=8;reviewDrop();}
+      else if(id==203+int(count)&&dropOffset+count<stagedDrop->names.size()){dropOffset+=count;reviewDrop();}
+      else if(id<202+int(count))p.notify(stagedDrop->names[dropOffset+id-202]);
+    }
+    return;
+  }
   if(id==171||id==172){turnPage(id==172,true);return;}
   if (p.page==ui::Workspace::shelfEdit) {shelfEditCommand(id);return;}
   if (p.page==ui::Workspace::shelfFilter) {

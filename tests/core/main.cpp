@@ -145,6 +145,20 @@ void policySuite(const std::string &);
 void collectionSuite(const std::string &);
 void ocrSuite(const std::string &);
 void recovery(const std::string &);
+void dropStore(const std::string& dir) {
+ auto db=ok(open_store(dir));
+ auto put=[&](Payload payload){return db->append({1,0,"Clipvionyx Drop",Origin::drop,std::move(payload)});};
+ const auto orig=dib(12,7,5);
+ auto im=ok(put(orig));const std::string location=R"(D:\資料\archive.zip)";
+ Files meta{Operation::unknown,{{location,"archive.zip",FileType::file,54321}}};
+ auto ix=ok(put(meta));CHECK(!put(std::string("not a path")).index());
+ CHECK(!db->append({2,55,"Clipvionyx Drop",Origin::drop,orig}).index());
+ CHECK(!db->append({2,0,"Clipvionyx Drop",Origin::drop,orig,im.id}).index());
+ CHECK(failed(db->annotateCaptured(im.id,"must not seed automatic OCR"),Error::missing));
+ db.reset();db=ok(open_store(dir));auto u=ok(db->usage());CHECK(u.images==1&&u.files==1&&u.texts==0);
+ auto e=ok(db->read(im.id));CHECK(e.origin==Origin::drop&&e.sequence==0&&std::get<Image>(e.payload).bytes==orig.bytes);
+ auto files=std::get<Files>(ok(db->read(ix.id)).payload);CHECK(files.items[0].path==location&&files.items[0].size==54321&&files.operation==Operation::unknown);
+}
 void textBatchSuite(const std::string &dir) {
   using namespace clipvionyx::ui;
   auto db=ok(open_store(dir));
@@ -258,6 +272,8 @@ int main(int argc, char **argv) {
       searchSuite(path(dir));
     else if (suite == "scale")
       scale(path(dir));
+    else if (suite == "drop_store")
+      dropStore(path(dir));
     else if (suite == "text_batch")
       textBatchSuite(path(dir));
     else if (suite == "functional")

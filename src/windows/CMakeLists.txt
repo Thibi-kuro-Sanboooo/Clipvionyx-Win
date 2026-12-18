@@ -1,7 +1,7 @@
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Use MSVC x64")
 endif()
-add_library(native STATIC panel.cpp clipboard.cpp media.cpp tools.cpp vision.cpp)
+add_library(native STATIC panel.cpp clipboard.cpp media.cpp incoming.cpp tools.cpp vision.cpp)
 target_compile_definitions(native PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(native PUBLIC .)
 target_link_libraries(native PUBLIC clip_contract d2d1 dwrite windowscodecs ole32 shell32 user32 gdi32 comctl32 imm32 bcrypt runtimeobject windowsapp clip_sqlite)

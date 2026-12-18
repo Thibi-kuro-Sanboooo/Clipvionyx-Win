@@ -1,4 +1,5 @@
 #include "worker.hpp"
+#include "incoming.hpp"
 #include <clipvionyx/core/ram_search.hpp>
 #include "shortcut.hpp"
 #include <clipvionyx/core/ocr_index.hpp>
@@ -45,6 +46,8 @@ public:
     indexer.reset(enabled, english);
   }
   void resetCapture() {
+    cancelDrop();
+    if(dropPage())p.form(0,L"");
     const auto baseline=GetClipboardSequenceNumber();
     resetIndex(baseline);
     KillTimer(p.hwnd, 1);
@@ -69,6 +72,7 @@ public:
   }
   Library *library{};
 #include "actions.inc"
+#include "drop_session.inc"
   Worker worker;
   // Destroy/join this optional worker first; posted database callbacks own
   // only their ticket and text, never the image or the host.
@@ -388,6 +392,7 @@ public:
     p.show();
   }
   void hide() {
+    if(dropPage()){cancelDrop();p.form(0,L"");}
     if (!hasTray) {
       quit();
       return;
@@ -593,7 +598,7 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
     app.issue();
     return 0;
   case WM_ACTIVATE:
-    if (LOWORD(w) == WA_INACTIVE && app.hasTray && app.p.autoHide &&
+    if (LOWORD(w) == WA_INACTIVE && !app.dropPage() && app.hasTray && app.p.autoHide &&
         IsWindowVisible(h))
       app.hide();
     break;
@@ -695,6 +700,7 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
       AppendMenu(menu, MF_STRING, 1, L"履歴を開く");
       AppendMenu(menu, MF_STRING, 2,
                  app.paused ? L"監視を再開" : L"監視を停止");
+      AppendMenu(menu, MF_STRING, 4, L"ファイルのドロップ受付");
       AppendMenu(menu, MF_STRING, 3, L"終了");
       SetForegroundWindow(h);
       auto cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x,
@@ -706,6 +712,7 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
         app.p.pause();
       if (cmd == 3)
         app.quit();
+      if (cmd == 4){app.show();app.openDrop();}
     }
     return 0;
   }
@@ -764,6 +771,8 @@ int start() {
   auto h = p.hwnd;
   if (!h || !p.search || !p.fields[0] || !p.fields[1] || !p.fields[2] || !p.fields[3] || !p.fields[4] || !SetWindowSubclass(h, events, 1, (DWORD_PTR)&app))
     return 6;
+  incoming::Registration registration;
+  app.dropRegistered=registration.bind(h,[&]{return app.canDrop();},[&](std::vector<std::wstring> files){return app.stageDrop(std::move(files));});
   app.worker.start(h, std::move(std::get<1>(opened)));
   p.remember = [&] { app.saved[p.tab] = p.rows[p.index].id; };
   p.command = [&](int id) {

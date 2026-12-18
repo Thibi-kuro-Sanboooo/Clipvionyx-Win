@@ -4,11 +4,11 @@ cd /d "%~dp0" || goto :fail
 set "ROOT=%CD%"
 set "LOG=%CD%\BUILD.log"
 set "MAP="
-set "NAME=Clipvionyx-v0.10.0-Preview"
+set "NAME=Clipvionyx-v0.11.0-Preview"
 set "DEST=%NAME%"
 if exist "%DEST%" set "DEST=%NAME%-%RANDOM%"
 if exist "%DEST%.zip" set "DEST=%NAME%-%RANDOM%"
-echo Clipvionyx v0.10.0 Preview - Windows x64 > "%LOG%"
+echo Clipvionyx v0.11.0 Preview - Windows x64 > "%LOG%"
 echo Checking Visual Studio, SDK, CMake, Ninja and SQLite...
 if not exist "vendor\sqlite.zip" (
  echo Missing vendor\sqlite.zip. Extract the complete BuildKit.>> "%LOG%"
@@ -65,7 +65,7 @@ mkdir "%DEST%" || exit /b 11
 copy /y "build\src\windows\Clipvionyx.exe" "%DEST%\" || exit /b 12
 copy /y "packaging\README.txt" "%DEST%\" || exit /b 13
 copy /y "packaging\UNICODE-LICENSE.txt" "%DEST%\" || exit /b 13
-powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $p=Join-Path $env:ROOT $env:DEST; [IO.Compression.ZipFile]::CreateFromDirectory($p,($p+'.zip'),[IO.Compression.CompressionLevel]::Optimal,$true); [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($p+'.zip'))).Replace('-','')" || exit /b 14
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $p=Join-Path $env:ROOT $env:DEST; $z=$p+'.zip.pending'; [IO.Compression.ZipFile]::CreateFromDirectory($p,$z,[IO.Compression.CompressionLevel]::Optimal,$true); $ar=[IO.Compression.ZipFile]::OpenRead($z); try { $want=@('Clipvionyx.exe','README.txt','UNICODE-LICENSE.txt'); $seen=@{}; $sha=[Security.Cryptography.SHA256]::Create(); try { foreach($e in $ar.Entries){ if($e.FullName -ceq ($env:DEST+'/')){continue}; $n=$e.Name; if($want -cnotcontains $n -or $seen.ContainsKey($n) -or $e.FullName -cne ($env:DEST+'/'+$n)){throw 'Unexpected ZIP entry'}; $s=$e.Open(); try{$a=[BitConverter]::ToString($sha.ComputeHash($s))}finally{$s.Dispose()}; $src=[IO.File]::OpenRead((Join-Path $p $n)); try{$b=[BitConverter]::ToString($sha.ComputeHash($src))}finally{$src.Dispose()}; if($a -ne $b){throw 'ZIP member mismatch'}; $seen[$n]=$true }; if($seen.Count -ne $want.Count){throw 'Missing runtime files'} }finally{$sha.Dispose()} }finally{$ar.Dispose()}; [IO.File]::Move($z,($p+'.zip')); [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($p+'.zip'))).Replace('-','')" || exit /b 14
 exit /b 0
 
 :unmap

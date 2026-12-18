@@ -151,6 +151,8 @@ public:
     });
   }
   Ack append(const Event &e) override {
+    if(e.origin == Origin::drop && (e.sequence != 0 || e.retain_source != 0 || e.payload.index() == 0))
+      return Failure{Error::invalid}; // Reject before any Pictures staging.
     std::string key;
     // Derived saves may be rejected by the source-retention check. In
     // that path do not stage a new image on disk before checking capacity.
@@ -168,7 +170,8 @@ public:
       }
     return write([&] {
       utf8(e.source);
-      require(e.origin == Origin::clipboard || e.origin == Origin::edited);
+      require(e.origin == Origin::clipboard || e.origin == Origin::edited ||
+              e.origin == Origin::drop);
       const auto limits = settings(db);
       int kind = static_cast<int>(e.payload.index());
       std::string label;

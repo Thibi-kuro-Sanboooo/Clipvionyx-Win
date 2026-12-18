@@ -10,7 +10,7 @@ namespace clipvionyx {
 using Id = std::int64_t;
 using Millis = std::int64_t;
 enum class Kind { text, image, files };
-enum class Origin { clipboard, edited };
+enum class Origin { clipboard, edited, drop };
 enum class Encoding { png, dib_v5, dib };
 enum class Operation { unknown, copy, cut };
 enum class FileType { unknown, file, folder };
