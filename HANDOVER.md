@@ -1,6 +1,7 @@
 # HANDOVER — Clipvionyx-Win
 
 ## v0.10.0 Preview
+[対応ソース・配布物SHA-256・検証・未確認事項](docs/VERIFICATION-0.10.0.md)
 第9回の製品ベースは配布ソース76e3561b1310448dff7d591149c29e657b77d623、文書更新cec4241。従来のBuildKit構成と単一の版付きルートを維持。変更範囲は画像定型の安全な除外・復帰・並べ替え、通常テキストのページ横断選択。Windows受入・正式版認定はしていない。
 
 [0.9.0 Previewの検証・対応コミット・SHA-256](docs/VERIFICATION-0.9.0.md)
