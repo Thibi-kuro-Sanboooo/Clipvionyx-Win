@@ -209,7 +209,11 @@ public:
     queuedBytes += bytes;
     status();
   }
-  void reload() {
+  void reload(bool pageStep=false) {
+    if(!pageStep && !p.batch.carried.empty()) {
+      p.batch.clear();
+      p.notify(L"一覧が更新されたためページ横断選択を解除しました");
+    }
     cancelRamSearch();
     wchar_t q[257]{};
     GetWindowText(p.search, q, 257);
@@ -325,7 +329,7 @@ public:
             }
             p.invalidateTargets();
             p.rows = std::move(entries);
-            p.batch.reconcile(p.visibleIds());
+            p.batch.arrive(p.visibleIds());
             p.select(pos);
             loadOne();
           };

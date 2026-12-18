@@ -127,13 +127,15 @@ void backupData(const fs::path &dir, bool restore) {
     require(!(GetFileAttributes(shelf.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
     fs::create_directory(temp / L"ImageSnippets");
     // Same snapshot slot as shelf edits; do not lose label metadata on restore.
-    const auto meta=shelf / ui::image_shelf::fileName;
+    for (const auto name:{ui::image_shelf::fileName,ui::image_shelf::orderFile}) {
+    const auto meta=shelf / name;
     const auto metaAttributes=GetFileAttributesW(meta.c_str());
     if (metaAttributes!=INVALID_FILE_ATTRIBUTES) {
       require(ui::image_shelf::regular(metaAttributes),Error::denied);
-      fs::copy_file(meta,temp / L"ImageSnippets" / ui::image_shelf::fileName);
+      fs::copy_file(meta,temp / L"ImageSnippets" / name);
     } else {
       require(GetLastError()==ERROR_FILE_NOT_FOUND,Error::io);
+    }
     }
     for (auto &e : fs::directory_iterator(shelf))
       if (e.path().extension() == L".png" && e.is_regular_file()) {

@@ -86,6 +86,17 @@ int main() {
   CHECK(load_file(indexFile)==Bytes{0xff});
   atomic_save(indexFile,indexBytes,true);
   CHECK(shelf::readCatalog(shelfRoot)->at(utf8(fixtureName)).group=="分類");
+  CHECK(shelf::readOrder(shelfRoot)==shelf::Order{});
+  auto orderText=shelf::encodeOrder({{utf8(fixtureName),true}});CHECK(orderText);
+  Bytes orderData(orderText->begin(),orderText->end());auto orderPath=shelfRoot/shelf::orderFile;
+  atomic_save(orderPath,Bytes{0xff},true);CHECK(!shelf::readOrder(shelfRoot));
+  atomic_save(orderPath,orderData,true);CHECK(shelf::readOrder(shelfRoot)->front().removed);
+  // An old or locked staging file cannot invalidate the last published order.
+  auto part=orderPath;part+=L".part";
+  HANDLE blocker=CreateFileW(part.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+  CHECK(blocker!=INVALID_HANDLE_VALUE);bool failed=false;
+  try { atomic_save(orderPath,Bytes{0},true); } catch (...) {failed=true;}
+  CloseHandle(blocker);CHECK(failed && load_file(orderPath)==orderData);
   backupData(dir, false);
   backupData(dir, true);
   bool restored=false;
@@ -95,6 +106,7 @@ int main() {
       auto out=e.path() / L"ImageSnippets";
       CHECK(load_file(out / fixtureName)==shelfImage);
       CHECK(load_file(out / shelf::fileName)==indexBytes);
+      CHECK(load_file(out / shelf::orderFile)==orderData);
       Library copy(e.path() / "data");
       auto db = std::get<1>(open_store(utf8(copy.dir.native()), &copy));
       CHECK(std::get<Image>(std::get<1>(db->read(2)).payload).bytes ==

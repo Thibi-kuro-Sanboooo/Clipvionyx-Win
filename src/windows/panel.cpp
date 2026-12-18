@@ -449,8 +449,8 @@ bool Panel::render(HDC dc, int w, int h) {
       block(25, 131, W - 94, 2, active);
     if (!search || (!GetWindowTextLength(search) && GetFocus() != search))
       label(L"検索    Ctrl + F", 30, 99, W - 174, 35, 14, dim);
-    if (!rows.empty())
-      label(batch.active() ? std::to_wstring(batch.ids.size()) + L" 件選択" :
+    if (!rows.empty() || batch.active())
+      label(batch.active() ? std::to_wstring(batch.total()) + L" 件選択" :
             std::to_wstring(index + 1) + L" / " + std::to_wstring(rows.size()),
             W - 134, 99, 72, 35, 13, dim, true, true);
     block(14, 142, W - 28, barY - 151, colors.surface);
@@ -534,7 +534,9 @@ bool Panel::render(HDC dc, int w, int h) {
                          L"削除すると元に戻せません。対象を確認してください",
               16,barY,grid.content(),31,14,colors.warn,true,true);
       } else {
-        bar(0, {{141,L"すべて選択"},{142,L"全解除"},{144,L"選択を削除…"},{143,L"選択終了"}});
+        if(tab==0 && !ephemeral)
+          bar(0,{{171,L"前ページ"},{172,L"次ページ"},{141,L"頁内全選択"},{142,L"全解除"},{144,L"削除…"},{143,L"終了"}});
+        else bar(0, {{141,L"すべて選択"},{142,L"全解除"},{144,L"選択を削除…"},{143,L"選択終了"}});
         if (tab == 0 && !ephemeral)
           bar(1, {{148,L"上→下コピー"},{149,L"下→上コピー"},{150,L"2件比較"},
                   {57,L"まとめて使う"},{147,L"順送り登録"}});
@@ -593,6 +595,7 @@ bool Panel::render(HDC dc, int w, int h) {
                             L"画像上をドラッグ  /  Ctrl+Z で元に戻す  /  数値指定も可能")
           : page ? L"F6  操作を選択     Enter  実行     Esc  戻る"
           : detail ? L"＋ / −  拡大・縮小     矢印  移動     Esc  戻る"
+          : !batch.carried.empty() ? (L"ページ外 "+std::to_wstring(batch.carried.size())+L" 件を含む  /  連結コピー・2件比較のみ").c_str()
           : batch.active() ? L"クリック  切替     Shift  範囲     Ctrl+A  このページ     Esc  戻る"
           : !dateFilterLabel.empty() && tab!=3 ? dateFilterLabel.c_str() : tab == 2 ? L"クリック  操作の詳細     元ファイルは変更しません"
           : copyKeys ? L"クリック・Enter・1〜Z  コピー     Space  詳細     F6  操作"
@@ -691,6 +694,7 @@ bool Panel::key(int k) {
     return true;
   }
   if (batch.active() && !page && !detail) {
+    if (tab==0 && !ephemeral && ctrl && (k==VK_NEXT || k==VK_PRIOR)){action(k==VK_NEXT?172:171);return true;}
     if (k == VK_ESCAPE) { action(batch.confirm ? 142 : 143); return true; }
     if (k == VK_DELETE) { if (!batch.confirm) action(144); return true; }
     if (k == VK_SPACE || (k == VK_RETURN && focus < 0)) {
@@ -1285,6 +1289,7 @@ void Panel::action(int id) {
         batchChanged();
         return;
       case 144:
+        if(!batch.carried.empty()){notify(L"別ページの選択があるため削除できません。全解除して選び直してください");return;}
         if (batch.ids.empty() || loading) { notify(L"削除する履歴を選択してください"); return; }
         for (const auto &r : rows)
           if (r.pinned && batch.has(r.id)) {
@@ -1297,7 +1302,7 @@ void Panel::action(int id) {
       case 145:
         if (!batch.confirm) return;
         break;
-      case 50: case 51: case 57: case 98: case 147: case 148: case 149: case 150: break;
+      case 171: case 172: case 50: case 51: case 57: case 98: case 147: case 148: case 149: case 150: break;
       default: return;
       }
     }

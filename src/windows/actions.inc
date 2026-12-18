@@ -215,7 +215,8 @@ void exportImage(int i) {
         try {
           auto data = encode(*im, i == 7, q);
           detail::require(!(GetFileAttributes(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
-          atomic_save(file, data);
+          if(i==8){std::unique_lock hold(library->snapshot);atomic_save(file,data);}
+          else atomic_save(file,data);
           ok = true;
         } catch (...) {}
         return [this, path, i, ok, ticket] {
@@ -251,47 +252,63 @@ using ShelfLabels = ui::image_shelf::Labels;
 struct ShelfRow {
   fs::path file;
   ShelfLabels labels;
+  std::optional<ui::image_shelf::Identity> stamp;
 };
 std::vector<ShelfRow> shelf;
 std::optional<ShelfRow> shelfEditTarget;
 std::string shelfQuery;
 bool shelfManaging=false, shelfIndexHealthy=true;
+bool shelfRemoved=false;
+ui::image_shelf::Order shelfSavedOrder,shelfDiskOrder;
+std::optional<ShelfRow> shelfBefore,shelfAfter;
 size_t shelfStart{};
-static constexpr size_t shelfPage=8;
+static constexpr size_t shelfPage=7;
 void images(size_t offset = 0) {
   namespace catalog=ui::image_shelf;
   const auto dir=root() / L"ImageSnippets";
   if (!fs::exists(dir) && !temporary) fs::create_directory(dir);
   std::optional<catalog::Catalog> tags;
   std::vector<ShelfRow> fresh;
+  std::map<std::string,ShelfRow,std::less<>> foundRows;
+  std::vector<std::string> disk;
+  std::optional<catalog::Order> ordering;
   if (fs::exists(dir)) {
     detail::require(catalog::safeDirectory(dir),Error::denied);
-    try { tags=catalog::readCatalog(dir); } catch (...) {} // Keep legacy copies usable.
+    try { tags=catalog::readCatalog(dir);ordering=catalog::readOrder(dir); } catch (...) {} // Keep legacy copies usable.
     search::Pattern query(shelfQuery);
     for (auto &entry : fs::directory_iterator(dir)) {
       const auto file=entry.path();
       if (file.extension()!=L".png" || !catalog::regular(GetFileAttributesW(file.c_str())))
         continue;
       const auto key=utf8(file.filename().wstring());
+      if(!catalog::key(key))continue;
+      disk.push_back(key);
       const auto found=tags ? tags->find(key) : catalog::Catalog::const_iterator{};
       const auto meta=tags && found!=tags->end() ? found->second : ShelfLabels{};
       if (shelfQuery.empty() || query.find(key) || query.find(meta.name) || query.find(meta.group))
-        fresh.push_back({file,meta});
+        foundRows.emplace(key,ShelfRow{file,meta});
     }
-  } else tags.emplace();
+  } else {tags.emplace();ordering.emplace();}
+  shelfSavedOrder=ordering.value_or(catalog::Order{});
+  shelfDiskOrder=catalog::reconcileOrder(shelfSavedOrder,disk);
+  shelfIndexHealthy=bool(tags)&&bool(ordering);
+  if(temporary || !shelfIndexHealthy){shelfManaging=false;shelfRemoved=false;}
+  for(auto& e:shelfDiskOrder)if(e.removed==shelfRemoved)
+    if(auto it=foundRows.find(e.id);it!=foundRows.end())fresh.push_back(std::move(it->second));
   shelf=std::move(fresh);
-  shelfIndexHealthy=bool(tags);
+
   if (temporary || !shelfIndexHealthy) shelfManaging=false;
   // Preserve previous descending-filename order and one-click copying. The
   // visibly separate organizer never publishes to the clipboard.
-  std::sort(shelf.begin(),shelf.end(),[](const auto &a,const auto &b){return a.file>b.file;});
+
   toolPage=7;
   p.options={{L"フォルダーを開く", L"既存の PNG ファイル"},
              {L"絞り込み…", shelfQuery.empty() ? L"名前・分類・ファイル名" : wide(shelfQuery)},
-             {shelfManaging ? L"コピーに戻る" : L"名前・分類を整理",
+             {shelfManaging ? L"コピーに戻る" : L"画像定型を整理",
                !shelfIndexHealthy ? L"管理情報を読み込めません" : temporary ? L"一時履歴では保存できません" :
                shelfManaging ? L"項目を押すと画像をコピー" : L"項目を押してもコピーしません"},
-             {L"一覧に戻る", L"履歴と画像編集へ"}};
+             {L"一覧に戻る", L"履歴と画像編集へ"},
+             {shelfRemoved ? L"使用中の棚へ" : L"棚から外した画像",L"原画像を消さずに戻せます"}};
   shelfStart=std::min(offset,shelf.empty() ? size_t{} : (shelf.size()-1)/shelfPage*shelfPage);
   const auto end=std::min(shelfStart+shelfPage,shelf.size());
   for (size_t i=shelfStart;i<end;++i) {
@@ -304,10 +321,64 @@ void images(size_t offset = 0) {
     p.options.emplace_back(L"前へ",shelfStart ? L"前のページ" : L"先頭です");
     p.options.emplace_back(L"次へ",end<shelf.size() ? L"次のページ" : L"最後です");
   }
-  p.form(6,(shelfManaging ? std::wstring(L"画像定型を整理  /  ") : L"画像定型  /  ")+
+  p.form(6,(shelfRemoved ? std::wstring(L"棚から外した画像  /  ") : shelfManaging ? std::wstring(L"画像定型を整理  /  ") : L"画像定型  /  ")+
             std::to_wstring(shelf.empty() ? 0 : shelfStart+1)+L"–"+std::to_wstring(end)+
             L" / "+std::to_wstring(shelf.size())+L" 件");
-  if (!shelfIndexHealthy) p.notify(L"管理情報を保持しました。PNG はファイル名からコピーできます");
+  if (!shelfIndexHealthy) p.notify(L"管理情報は変更しません。フォルダーで画像を確認できます");
+}
+void shelfOptions() {
+  if(!shelfEditTarget || !shelfManaging || temporary)return;
+  toolPage=14;auto &r=*shelfEditTarget;
+  p.options={{L"棚に戻る",r.file.filename().wstring()}};
+  if(shelfRemoved)p.options.emplace_back(L"棚に復帰",L"保存した並び位置に復帰します");
+  else {
+    p.options.emplace_back(L"表示名・分類",L"ファイル名と画像を変更しません");
+    p.options.emplace_back(L"一つ前へ",shelfBefore?shelfBefore->file.filename().wstring():L"先頭です");
+    p.options.emplace_back(L"一つ後へ",shelfAfter?shelfAfter->file.filename().wstring():L"末尾です");
+    p.options.emplace_back(L"棚から外す…",L"画像は消しません。あとで棚に戻せます");
+  }
+  p.form(6,L"整理  /  "+(r.labels.name.empty()?r.file.filename().wstring():wide(r.labels.name)));
+}
+void shelfMutation(int op) {
+  namespace cat=ui::image_shelf;
+  if(!shelfManaging || !shelfEditTarget || temporary || !shelfIndexHealthy)return;
+  const bool remove=op==4,restore=op==5;
+  auto neighbor=op==2?shelfBefore:op==3?shelfAfter:std::nullopt;
+  if(!remove && !restore && !neighbor){p.notify(L"これ以上移動できません");return;}
+  auto row=*shelfEditTarget;auto dir=root()/L"ImageSnippets";
+  auto intent=cat::Reply{p.workspace.epoch,generation};
+  if(!worker.background(p.hwnd,[this,row,neighbor,dir,intent,remove,restore,expected=shelfSavedOrder,visible=shelfDiskOrder]{
+    bool ok=false;
+    try {
+      std::unique_lock lock(library->snapshot);
+      auto labels=cat::readCatalog(dir);auto saved=cat::readOrder(dir);
+      detail::require(labels && saved && *saved==expected,Error::denied);
+      auto valid=[&](const ShelfRow& r){
+        auto k=utf8(r.file.filename().wstring());auto it=labels->find(k);
+        return r.stamp && cat::identity(r.file)==r.stamp && r.file.parent_path()==dir && cat::key(k) && cat::regular(GetFileAttributesW(r.file.c_str())) &&
+          (it==labels->end()?ShelfLabels{}:it->second)==r.labels;
+      };
+      detail::require(valid(row)&&(!neighbor || valid(*neighbor)),Error::denied);
+      std::vector<std::string> ids;
+      for(const auto& entry:fs::directory_iterator(dir)){
+        auto file=entry.path();auto id=utf8(file.filename().wstring());
+        if(cat::key(id)&&cat::regular(GetFileAttributesW(file.c_str())))ids.push_back(std::move(id));
+      }
+      auto current=cat::reconcileOrder(*saved,ids);
+      detail::require(current==visible && cat::changeOrder(current,utf8(row.file.filename().wstring()),
+          neighbor?utf8(neighbor->file.filename().wstring()):std::string{},remove,restore),Error::denied);
+      auto bytes=cat::encodeOrder(current);
+      detail::require(bytes && cat::safeDirectory(dir),Error::denied);
+      atomic_save(dir/cat::orderFile,Bytes(bytes->begin(),bytes->end()),true);
+      ok=true;
+    } catch (...) {}
+    return [this,intent,ok]{
+      if(!intent.current(p.workspace.epoch,generation,IsWindowVisible(p.hwnd)!=FALSE,closing,
+                         p.page==6 && (toolPage==14||toolPage==15)))return;
+      shelfEditTarget.reset();images(shelfStart);
+      p.notify(ok?L"棚を更新しました。画像ファイルは変更していません":L"変更を保存できません。対象を選び直してください");
+    };
+  }))p.notify(L"ほかの処理が終わってから再試行してください");
 }
 void shelfEditCommand(int id) {
   namespace catalog=ui::image_shelf;
@@ -322,13 +393,15 @@ void shelfEditCommand(int id) {
   const auto chosen=*shelfEditTarget;
   const catalog::Reply ticket{p.workspace.epoch,generation};
   const auto dir=root() / L"ImageSnippets";
-  if (!worker.background(p.hwnd,[this,names,chosen,ticket,dir] {
+  if (!worker.background(p.hwnd,[this,names,chosen,ticket,dir,expected=shelfSavedOrder] {
         auto done=false;
         try {
           std::unique_lock hold(library->snapshot);
           detail::require(catalog::safeDirectory(dir) &&
+              chosen.stamp && catalog::identity(chosen.file)==chosen.stamp &&
               chosen.file.parent_path()==dir &&
               catalog::regular(GetFileAttributesW(chosen.file.c_str())),Error::missing);
+          detail::require(catalog::readOrder(dir)==std::optional<catalog::Order>{expected},Error::denied);
           auto index=catalog::readCatalog(dir);
           detail::require(index && catalog::update(*index,utf8(chosen.file.filename().wstring()),
               chosen.labels,names),Error::denied);
@@ -460,7 +533,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.9.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.10.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -659,6 +732,7 @@ void batchText(ui::TextAction action) {
 }
 void combine(bool enqueue) {
   ++textSerial;
+  if(!p.batch.carried.empty()){p.notify(L"ページ横断選択は連結コピー・2件比較のみです");return;}
   if (temporary || p.tab != 0 || p.batch.ids.empty()) {
     p.notify(L"テキスト履歴を「複数選択」で指定してください");
     return;
@@ -706,7 +780,10 @@ void combine(bool enqueue) {
       }))
     issue();
 }
-void turnPage(bool next) {
+void turnPage(bool next,bool selectionPage=false) {
+  if(selectionPage && (temporary||p.ephemeral||p.tab!=0||p.batch.tab!=0||p.batch.confirm||
+       p.loading||p.rangeGesture||p.page||p.detail))return;
+  if(selectionPage && p.batch.total()>512){p.notify(L"横断選択は512件までです");return;}
   if (next) {
     if (p.rows.size() < 36) {
       p.notify(L"最終ページです");
@@ -723,6 +800,7 @@ void turnPage(bool next) {
     pages[p.tab].pop_back();
   }
   saved[p.tab] = 0;
+  if(selectionPage){if(p.batch.carry())reload(true);return;}
   returnList();
 }
 Limits pendingLimits;
@@ -829,6 +907,22 @@ void option(int i) {
       issue();
     return;
   }
+  if(toolPage==15){
+    if(i==1)shelfMutation(4);else shelfOptions();return;
+  }
+  if(toolPage==14){
+    if(!shelfEditTarget || !shelfManaging || temporary)return;
+    auto row=*shelfEditTarget;
+    if(!i){images(shelfStart);return;}
+    if(shelfRemoved){if(i==1)shelfMutation(5);return;}
+    if(i==1)p.form(ui::Workspace::shelfEdit,L"表示名・分類  /  "+row.file.filename().wstring(),L"",wide(row.labels.name),wide(row.labels.group));
+    if(i==2||i==3)shelfMutation(i);
+    if(i==4){
+      toolPage=15;p.options={{L"取り消す",L"変更しません"},{L"この画像を棚から外す",row.file.filename().wstring()}};
+      p.form(6,L"確認  /  "+(row.labels.name.empty()?row.file.filename().wstring():wide(row.labels.name)));
+    }
+    return;
+  }
   if (toolPage == 7) {
     if (i == 0) {
       const auto dir=root() / L"ImageSnippets";
@@ -842,25 +936,34 @@ void option(int i) {
     }
     if (i == 2) {
       if (temporary || !shelfIndexHealthy) {p.notify(L"現在は管理情報を編集できません");return;}
-      shelfManaging=!shelfManaging;
+      shelfRemoved=false;shelfManaging=!shelfManaging;
       images(shelfStart);
       return;
     }
-    if (i == 3) {shelfManaging=false; shelfEditTarget.reset(); returnList(); return;}
-    if (i < 4) return;
+    if (i == 3) {shelfRemoved=false; shelfManaging=false; shelfEditTarget.reset(); returnList(); return;}
+    if(i==4){
+      if(temporary || !shelfIndexHealthy){p.notify(L"現在は棚を変更できません");return;}
+      shelfRemoved=!shelfRemoved;shelfManaging=shelfRemoved;images();return;
+    }
+    if (i < 5) return;
     const auto end=std::min(shelfStart+shelfPage,shelf.size());
-    const auto index=shelfStart+size_t(i-4);
+    const auto index=shelfStart+size_t(i-5);
     if (index>=end) {
       if (index==end && shelfStart) images(shelfStart-shelfPage);
       else if (index==end+1 && end<shelf.size()) images(end);
       return;
     }
+    if(!shelfIndexHealthy){p.notify(L"管理情報を読み取れないためコピー・整理を中止しました。フォルダーで確認してください");return;}
     const auto &row=shelf[index];
     if (shelfManaging) {
       if (temporary || !shelfIndexHealthy) return;
       shelfEditTarget=row;
-      p.form(ui::Workspace::shelfEdit,L"整理  /  "+row.file.filename().wstring(),L"",
-             wide(row.labels.name),wide(row.labels.group));
+      shelfBefore=index?std::optional<ShelfRow>{shelf[index-1]}:std::nullopt;
+      shelfAfter=index+1<shelf.size()?std::optional<ShelfRow>{shelf[index+1]}:std::nullopt;
+      for(auto *target:{&shelfEditTarget,&shelfBefore,&shelfAfter})if(*target)
+        (*target)->stamp=ui::image_shelf::identity((*target)->file);
+      if(!shelfEditTarget->stamp){p.notify(L"画像の状態を確認できません");return;}
+      shelfOptions();
     } else shelfCopy(row.file);
     return;
   }
@@ -933,7 +1036,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.9.0 Preview",
+          4, L"Clipvionyx  0.10.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -1163,6 +1266,7 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if(id==171||id==172){turnPage(id==172,true);return;}
   if (p.page==ui::Workspace::shelfEdit) {shelfEditCommand(id);return;}
   if (p.page==ui::Workspace::shelfFilter) {
     if (id==90) {images(shelfStart);return;}
@@ -1177,8 +1281,9 @@ void command(int id) {
     images();
     return;
   }
+  if(id==90 && p.page==6 && (toolPage==14||toolPage==15)){images(shelfStart);return;}
   if (id==90 && p.page==6 && toolPage==7) {
-    shelfManaging=false; shelfEditTarget.reset(); returnList(); return;
+    shelfRemoved=false; shelfManaging=false; shelfEditTarget.reset(); returnList(); return;
   }
   if (p.page==ui::Workspace::calendar) {
     if(id==90){menu(5);return;}
@@ -1347,7 +1452,7 @@ void command(int id) {
   }
   if (id == 145) {
     const auto ids = p.batch.ids;
-    if (!p.batch.confirm || p.tab != p.batch.tab || ids.empty() || p.loading ||
+    if (!p.batch.carried.empty() || !p.batch.confirm || p.tab != p.batch.tab || ids.empty() || p.loading ||
         ids.size() > p.rows.size() || p.page || p.detail) return;
     p.batch.confirm = false;
     for (auto key : ids) {

@@ -13,12 +13,33 @@ struct Batch {
   Id anchor = 0;
   Ids ids;
   bool confirm = false;
+  // Only explicit paging of ordinary text carries positive stable ids. Hidden
+  // selections are copy-only; no payload ever enters this model.
+  Ids carried;
+  size_t total() const {return ids.size()+carried.size();}
+  bool carry() {
+    if(tab!=0 || confirm || total()>512)return false;
+    Ids merged=carried;
+    for(auto id:ids) {
+      if(id<=0)return false;
+      if(std::find(merged.begin(),merged.end(),id)==merged.end())merged.push_back(id);
+    }
+    carried=std::move(merged);ids.clear();anchor=0;return true;
+  }
+  void arrive(const Ids& page) {
+    reconcile(page);
+    std::erase_if(carried,[&](Id id){
+      if(std::find(page.begin(),page.end(),id)==page.end())return false;
+      if(!has(id))ids.push_back(id);
+      return true;
+    });
+  }
   bool active() const { return tab >= 0; }
   bool has(Id id) const { return std::find(ids.begin(),ids.end(),id) != ids.end(); }
   void enter(int page) {
     if (tab != page) { *this = {}; if (page >= 0 && page < 3) tab = page; }
   }
-  void clear() { ids.clear(); anchor = 0; confirm = false; }
+  void clear() { carried.clear(); ids.clear(); anchor = 0; confirm = false; }
   void toggle(Id id) {
     if (!active() || !id) return;
     confirm = false;

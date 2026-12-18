@@ -15,8 +15,8 @@ struct TextPlan {
 };
 inline std::optional<TextPlan> planText(const Batch &b, const Batch::Ids &page,
                                        TextAction action, bool ephemeral) {
-  if (ephemeral || b.tab != 0 || b.confirm || b.ids.empty() ||
-      (action == TextAction::compare && b.ids.size() != 2) ||
+  if (ephemeral || b.tab != 0 || b.confirm || !b.total() ||
+      (action == TextAction::compare && b.total() != 2) ||
       page.size() > 36 || b.ids.size() > page.size()) return {};
   TextPlan plan{action, page, {}};
   for (auto i = page.begin(); i != page.end(); ++i) {
@@ -24,6 +24,16 @@ inline std::optional<TextPlan> planText(const Batch &b, const Batch::Ids &page,
     if (b.has(*i)) plan.ordered.push_back(*i);
   }
   if (plan.ordered.size() != b.ids.size()) return {};
+  if(!b.carried.empty()) {
+    if(b.total()>512)return {};
+    for(auto id:b.carried) {
+      if(id<=0 || std::find(page.begin(),page.end(),id)!=page.end())return {};
+      plan.ordered.push_back(id);
+    }
+    // Store::list orders ordinary history by id DESC on all cursor pages.
+    std::sort(plan.ordered.begin(),plan.ordered.end(),std::greater<Id>{});
+    if(std::adjacent_find(plan.ordered.begin(),plan.ordered.end())!=plan.ordered.end())return {};
+  }
   if (action == TextAction::up)
     std::reverse(plan.ordered.begin(), plan.ordered.end());
   return plan;
@@ -97,7 +107,7 @@ inline TextResult lineDiff(std::string_view a, std::string_view b) {
 }
 template<class Read> TextResult collectText(const TextPlan &plan, Read read) {
   const bool compare = plan.action == TextAction::compare;
-  if (plan.ordered.empty() || plan.ordered.size() > 36 ||
+  if (plan.ordered.empty() || plan.ordered.size() > 512 ||
       (compare && plan.ordered.size() != 2)) return {TextError::invalid, {}};
   const auto limit = compare ? diffBytes : joinBytes;
   std::string value;

@@ -176,6 +176,17 @@ void textBatchSuite(const std::string &dir) {
   CHECK(collectText(*up,read).value.empty());
   CHECK(!planText(selection,displayed(),TextAction::down,false));
   CHECK(std::get<std::string>(ok(db->read(hidden)).payload)=="別の履歴");
+  for(int i=0;i<92;++i)ok(db->append(event(i%5 ? "Cross "+std::to_string(i):"excluded "+std::to_string(i))));
+  Query q{"cross"};q.limit=36;
+  auto slice=[&] { Batch::Ids ids;for(auto& r:ok(db->list(Kind::text,q)))ids.push_back(r.id);return ids; };
+  auto one=slice();CHECK(one.size()==36);q.before=one.back();auto two=slice();CHECK(two.size()==36);
+  CHECK(one.back()>two.front() && std::is_sorted(two.begin(),two.end(),std::greater<Id>{}));
+  Batch staged;staged.enter(0);staged.toggle(one.back());staged.toggle(one.front());CHECK(staged.carry());
+  staged.arrive(two);staged.toggle(two.back());auto multi=planText(staged,two,TextAction::down,false);
+  CHECK(multi && (multi->ordered==Batch::Ids{one.front(),one.back(),two.back()}));
+  CHECK(collectText(*multi,read).error==TextError::ok);
+  ok(db->erase(one.back()));const auto stale=collectText(*multi,read);
+  CHECK(stale.error==TextError::missing && stale.value.empty());
 }
 // No migrations or backfill are needed. Exercise the same Store used by Host,
  // an already-saved OCR annotation, endpoint strictness, temp-policy and restart.

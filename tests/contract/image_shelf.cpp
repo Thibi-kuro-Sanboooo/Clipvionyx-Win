@@ -1,4 +1,4 @@
-#include "../../src/windows/image_shelf.hpp"
+#include "../../src/windows/shelf_order.hpp"
 #include "../../src/windows/layout.hpp"
 #include "../../src/windows/workspace.hpp"
 #include <iostream>
@@ -37,6 +37,26 @@ int main() {
   CHECK(!shelf::encode(oversized));
   CHECK(!shelf::update(oversized,"another.png",{},{"明示登録",""}));
 
+  auto ord=shelf::reconcileOrder({},{"01.png","02.png","03.png","04.png","画像.png"});
+  CHECK(ord[0].id=="画像.png" && ord[2].id=="03.png");
+  CHECK(shelf::changeOrder(ord,"01.png","04.png",false,false)); // filtered neighbors span other rows
+  CHECK(ord[1].id=="01.png" && ord[2].id=="03.png" && ord[4].id=="04.png");
+  CHECK(shelf::changeOrder(ord,"02.png","",true,false));
+  CHECK(!shelf::changeOrder(ord,"02.png","",true,false));
+  CHECK(!shelf::changeOrder(ord,"01.png","02.png",false,false)); // no swap with removed
+  CHECK(shelf::decodeOrder(*shelf::encodeOrder(ord))==ord);
+  auto merged=shelf::reconcileOrder(ord,{"01.png","02.png","04.png","new.png","画像.png"});
+  CHECK(merged.front().id=="new.png" && merged[1].id=="画像.png" && merged[3].removed);
+  CHECK(shelf::changeOrder(merged,"02.png","",false,true) && !merged[3].removed);
+  CHECK(!shelf::changeOrder(merged,"03.png","",true,false)); // no retarget on missing file
+  CHECK(!shelf::decodeOrder(std::string(shelf::orderMagic)+"+\t../x.png\n"));
+  CHECK(!shelf::decodeOrder(std::string(shelf::orderMagic)+"+\ta.png\n-\ta.png\n"));
+  CHECK(!shelf::decodeOrder(std::string(shelf::orderMagic)+"-\ta.png"));
+  CHECK(!shelf::decodeOrder(std::string(shelf::maxBytes+1,'+')));
+  shelf::Order many;
+  for(size_t i=0;i<shelf::maxRows;++i)many.push_back({std::to_string(i)+".png",i%5==0});
+  CHECK(shelf::decodeOrder(*shelf::encodeOrder(many))==many);
+  many.push_back({"too-many.png",false});CHECK(!shelf::encodeOrder(many));
   const shelf::Reply reply{4,2};
   CHECK(reply.current(4,2,true,false,true));
   CHECK(!reply.current(5,2,true,false,true)); // another list/filter, including A -> B -> A

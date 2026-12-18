@@ -61,6 +61,19 @@ int main() {
     return read(id);
   });
   CHECK(failure.error==E::missing && failure.value.empty());
+  Batch cross;cross.enter(0);cross.ids={80,99};
+  CHECK(cross.carry() && cross.ids.empty() && cross.carried.size()==2);
+  cross.arrive({70,69});cross.toggle(69);auto joined=planText(cross,{70,69},A::down,false);
+  CHECK(joined && joined->ordered==Ids({99,80,69}));
+  CHECK(planText(cross,{70,69},A::up,false)->ordered==Ids({69,80,99}));
+  CHECK(!planText(cross,{70,69},A::down,true));
+  CHECK(cross.carry());cross.arrive({99,80});cross.toggle(80);
+  CHECK(cross.total()==2 && planText(cross,{99,80},A::compare,false)->ordered==Ids({99,69}));
+  CHECK(collectText(*joined,[](Id)->Result<Event>{return Failure{Error::missing};}).error==E::missing);
+  cross.clear();CHECK(!cross.total());
+  for(int i=1;i<81;++i)cross.carried.push_back(i);
+  auto many=planText(cross,{},A::down,false);CHECK(many && collectText(*many,read).error==E::ok);
+  cross.enter(1);CHECK(!cross.total());
   auto second=[&](Payload content) {
     return collectText(*original,[&](Id id)->Result<Event>{
       return Event{1,0,"",Origin::clipboard,id==99 ? Payload{std::string("x")} : std::move(content)};
