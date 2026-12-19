@@ -9,7 +9,7 @@ struct Batch {
  std::vector<Payload> entries;
  struct Preview {std::wstring name, detail;};
  std::vector<Preview> preview;
- unsigned duplicates{}, skipped{}, images{}, metadata{};
+ unsigned duplicates{}, skipped{}, images{}, metadata{}, missingCodecs{};
 };
 // The caller owns this registration for the lifetime of the HWND; no drag object
 // is retained after Drop returns. No clipboard reads/writes or MOVE effect.

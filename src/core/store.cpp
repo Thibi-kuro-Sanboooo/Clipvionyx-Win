@@ -109,6 +109,7 @@ public:
       : path(std::move(p)), pictures(adapter), conn(initialize(path)),
         db(conn.get()) {
     registerSearch(db);
+    exec(db,"CREATE TABLE IF NOT EXISTS imported_originals(event INTEGER PRIMARY KEY REFERENCES history ON DELETE CASCADE,ext TEXT NOT NULL,frames INTEGER NOT NULL,raw BLOB NOT NULL,checksum INTEGER NOT NULL) STRICT");
     if (pictures)
       upgrade(db, path, *pictures);
     else
@@ -165,6 +166,9 @@ public:
   Ack append(const Event &e) override {
     if(e.origin == Origin::drop && (e.sequence != 0 || e.retain_source != 0 || e.payload.index() == 0))
       return Failure{Error::invalid}; // Reject before any Pictures staging.
+    if(auto im=std::get_if<Image>(&e.payload);im&&im->original){
+      const auto& o=*im->original;if(e.origin!=Origin::drop||!clipboard_name(o.ext)||!o.frames||o.frames>256||o.bytes.empty()||o.bytes.size()>16u*1024*1024)return Failure{Error::invalid};
+    }
     std::string key;
     // Derived saves may be rejected by the source-retention check. In
     // that path do not stage a new image on disk before checking capacity.
@@ -172,7 +176,7 @@ public:
       if (auto image = std::get_if<Image>(&e.payload)) {
         auto stage = guard([&] {
           auto l = settings(db);
-          require(!l.image_bytes || image->bytes.size() <= l.image_bytes,
+          require(!l.image_bytes || (uint64_t(image->bytes.size())+(image->original?image->original->bytes.size():0))<=l.image_bytes,
                   Error::full);
           return pictures->put(*image, e.utc_ms);
         });
@@ -204,6 +208,8 @@ public:
                 Error::full);
         label = formats[format];
         bytes = static_cast<Id>(img->bytes.size());
+        if(img->original){bytes+=img->original->bytes.size();require(!limits.image_bytes||uint64_t(bytes)<=limits.image_bytes,Error::full);
+          label=img->original->ext+" / "+std::to_string(img->original->frames)+" 面（原形式保存）";}
         if (!pictures)
           content = intern(db, img->bytes);
       } else {
@@ -221,6 +227,8 @@ public:
           kind, e.utc_ms, e.sequence, e.source, int(e.origin), content, label,
           format, w, h, operation, count, bytes);
       Id id = sqlite3_last_insert_rowid(db);
+      if(auto im=std::get_if<Image>(&e.payload);im&&im->original){const auto& o=*im->original;
+        run(db,"INSERT INTO imported_originals VALUES(?,?,?,?,?)",id,o.ext,o.frames,o.bytes,sourceHash(o.bytes));}
       if (!key.empty())
         run(db, "INSERT INTO assets VALUES(?,?)", id, key);
       if (files) {
@@ -274,6 +282,8 @@ public:
             Image{Encoding(s.num(6)), s.unsigned32(7), s.unsigned32(8),
                   pictures ? read_asset(db, *pictures, id, Encoding(s.num(6)))
                            : s.blob(9)};
+        {Statement q(db,"SELECT ext,frames,length(raw),raw,checksum FROM imported_originals WHERE event=?",id);
+        if(q.next())std::get<Image>(e.payload).original=std::make_shared<Original>(checkedSource(q));}
         break;
       case 2: {
         Files f{Operation(s.num(10)), {}};

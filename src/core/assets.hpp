@@ -55,7 +55,7 @@ inline void copy_db(sqlite3 *db, const fs::path &target) {
   auto rc = sqlite3_backup_step(b, -1);
   check(sqlite3_backup_finish(b));
   require(rc == SQLITE_DONE, Error::io);
-  verify(dest.get());
+  verify(dest.get());verifySources(dest.get());
   {
     Statement q(dest.get(), "PRAGMA integrity_check");
     q.expect();

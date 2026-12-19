@@ -557,7 +557,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.12.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.13.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -1061,7 +1061,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.12.0 Preview",
+          4, L"Clipvionyx  0.13.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -1157,7 +1157,7 @@ void option(int i) {
       auto im = working;
       if (!worker.submit(
               [this, im, source = activePicture, ticket = p.workspace.epoch](Store &db) {
-                auto r = db.append({now(), 0, "Clipvionyx", Origin::edited, *im, source});
+                auto copy=*im;copy.original.reset();auto r = db.append({now(), 0, "Clipvionyx", Origin::edited, std::move(copy), source});
                 return [this, ticket, ok = r.index() == 1] {
                   if (ticket != p.workspace.epoch || closing) return;
                   if (ok) {
@@ -1290,11 +1290,13 @@ Action ack(Ack result, std::wstring text) {
   };
 }
 void command(int id) {
+  if(p.page==ui::Workspace::dropReport){if(id==90){if(stagedDrop){toolPage=16;reviewDrop();}else openDrop();}return;}
+  if(!p.page&&!p.detail&&p.tab<3&&!p.batch.active()&&id==189){openDrop();return;}
   if(dropPage()){
     if(dropResult){
       if(id==90){cancelDrop();returnList();return;}
       int i=id-200;if(i<0||size_t(i)>=dropLinks.size())return;
-      auto dest=dropLinks[i];cancelDrop();
+      auto dest=dropLinks[i];if(dest==-3){p.form(ui::Workspace::dropReport,L"取り込み結果",dropReport);return;}cancelDrop();
       if(dest==-1){openDrop();return;}
       if(dest>=0){
         p.tab=dest;before[dest]=0;pages[dest].clear();sourceFilter.clear();period=0;minChars=0;pinnedOnly=false;clearDate();
@@ -1302,13 +1304,14 @@ void command(int id) {
       }
       returnList();return;
     }
-    if(id==200){if(stagedDrop)commitDrop();return;}
+    if(id==200){if(stagedDrop){if(stagedDrop->entries.empty()){openDrop();}else commitDrop();}return;}
+    if(id==201&&stagedDrop){openDrop();return;}
     if(id==201||id==90){cancelDrop();returnList();return;}
     if(stagedDrop&&id>=202){
       auto count=std::min(std::size_t(8),stagedDrop->preview.size()-dropOffset);
       if(id==202+int(count)&&dropOffset>=8){dropOffset-=8;reviewDrop();}
       else if(id==203+int(count)&&dropOffset+count<stagedDrop->preview.size()){dropOffset+=count;reviewDrop();}
-      else if(id<202+int(count))p.notify(stagedDrop->preview[dropOffset+id-202].detail);
+      else if(id<202+int(count)){auto& row=stagedDrop->preview[dropOffset+id-202];p.form(ui::Workspace::dropReport,L"取り込み予定：詳細",row.name+L"\r\n"+row.detail);}
     }
     return;
   }

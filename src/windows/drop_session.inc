@@ -5,6 +5,8 @@ std::uint64_t dropSerial=0;
 std::size_t dropOffset=0;
 std::vector<int> dropLinks;
 bool dropResult=false;
+std::wstring dropReport;
+bool holdDropOpen() const {return dropPage()&&!dropResult&&!dropWriting;}
 std::shared_ptr<incoming::Batch> stagedDrop;
 bool dropPage() const {return p.page==6&&toolPage==16;}
 bool canDrop() const {
@@ -12,7 +14,7 @@ bool canDrop() const {
 }
 void cancelDrop(){
  if(dropCancelled)dropCancelled->store(true);
- dropCancelled.reset();++dropSerial;dropReading=false;stagedDrop.reset();dropResult=false;dropLinks.clear();
+ dropCancelled.reset();++dropSerial;dropReading=false;stagedDrop.reset();dropResult=false;dropLinks.clear();dropReport.clear();
 }
 void openDrop(){
  if(dropWriting){p.notify(L"履歴へ保存中です");return;}
@@ -20,7 +22,7 @@ void openDrop(){
   p.notify(!dropRegistered?L"ドロップ受付を登録できません":L"通常履歴の監視中のみ取り込めます");return;
  }
  cancelDrop();dropOffset=0;toolPage=16;
- p.options={{L"ここにファイルをドロップ",L"BMP・PNG・JPEGは画像本体を取り込み"},
+ p.options={{L"ここにファイルをドロップ",L"画像は原形式で保存・その他はパス情報のみ"},
             {L"受付を閉じる",L"確認前は何も保存しません"}};
  p.form(6,L"ドロップ受付  /  ローカルのみ・最大32件");
 }
@@ -64,6 +66,8 @@ void reviewDrop(){
 void commitDrop(){
  auto batch=stagedDrop;
  if(!dropPage()||!batch||batch->entries.empty()||dropWriting||closing||temporary||paused||!IsWindowVisible(p.hwnd))return;
+ dropReport.clear();
+ for(const auto& item:batch->preview){dropReport+=item.name+L"： "+item.detail+L"\r\n";}
  auto count=batch->entries.size();auto ticket=dropSerial;
  if(!worker.submit([this,batch,count,ticket](Store& db)->Action{
    std::size_t savedCount=0,images=0;
@@ -86,7 +90,8 @@ void commitDrop(){
       if(savedCount>images){p.options.emplace_back(L"ファイル履歴を開く",L"保存したパス情報を確認");dropLinks.push_back(2);}
       p.options.emplace_back(L"もう一度ドロップ",L"新しい投入として受付");dropLinks.push_back(-1);
       p.options.emplace_back(L"一覧へ戻る",L"既存の絞り込みをそのまま保持");dropLinks.push_back(-2);
-      p.options.emplace_back(L"保存しなかった項目",L"除外 "+std::to_wstring(skipped)+L"・重複 "+std::to_wstring(dup)+L"・未保存 "+std::to_wstring(count-savedCount));
+      dropLinks.push_back(-3);dropReport+=L"\r\n"+result+L" / 未保存 "+std::to_wstring(count-savedCount);
+      p.options.emplace_back(L"取り込み結果の詳細",L"除外 "+std::to_wstring(skipped)+L"・重複 "+std::to_wstring(dup)+L"・未保存 "+std::to_wstring(count-savedCount));
       p.form(6,result);
     } else if(!p.page&&!p.detail&&IsWindowVisible(p.hwnd))reload();
     p.notify(result);

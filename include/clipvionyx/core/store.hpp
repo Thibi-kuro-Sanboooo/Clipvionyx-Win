@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -15,10 +16,17 @@ enum class Origin { clipboard, edited, drop };
 enum class Encoding { png, dib_v5, dib };
 enum class Operation { unknown, copy, cut };
 enum class FileType { unknown, file, folder };
+struct Original {std::string ext;std::uint32_t frames;std::vector<std::uint8_t> bytes;};
+inline const wchar_t* clipboard_name(std::string_view ext){
+ if(ext=="png")return L"PNG";if(ext=="apng")return L"image/apng";if(ext=="jpg")return L"image/jpeg";if(ext=="gif")return L"GIF";
+ if(ext=="webp")return L"image/webp";if(ext=="tif")return L"image/tiff";if(ext=="bmp")return L"image/bmp";if(ext=="dib")return L"image/x-dib";
+ if(ext=="ico")return L"image/x-icon";if(ext=="heic")return L"image/heic";if(ext=="avif")return L"image/avif";return nullptr;
+}
 struct Image {
   Encoding format;
   std::uint32_t width, height;
   std::vector<std::uint8_t> bytes;
+  std::shared_ptr<const Original> original{};
 };
 struct Item {
   std::string path, name;

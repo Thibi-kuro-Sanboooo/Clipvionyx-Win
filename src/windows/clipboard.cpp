@@ -198,6 +198,10 @@ bool publish(HWND hwnd, const Payload &payload, DWORD *sequence, DWORD expected)
   } else if (auto im = std::get_if<Image>(&payload)) {
     if (!parse_image(im->bytes, im->format))
       return false;
+    if(im->original){const auto& o=*im->original;auto name=clipboard_name(o.ext);if(!name||o.bytes.empty())return false;
+      format=RegisterClipboardFormatW(name);src=o.bytes.data();n=o.bytes.size();
+      if(o.frames==1&&o.ext!="apng"&&o.ext!="ico"&&o.ext!="heic"&&o.ext!="avif"){try{fallback=raster(*im).bytes;}catch(...){return false;}}
+    }else{
     format = im->format == Encoding::png      ? RegisterClipboardFormat(L"PNG")
              : im->format == Encoding::dib_v5 ? CF_DIBV5
                                               : CF_DIB;
@@ -210,6 +214,7 @@ bool publish(HWND hwnd, const Payload &payload, DWORD *sequence, DWORD expected)
     }
     src = im->bytes.data();
     n = im->bytes.size();
+    }
   } else
     return false;
   if (!format)

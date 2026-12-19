@@ -1,4 +1,5 @@
 #include "incoming.hpp"
+#include "image_identity.hpp"
 #include "../core/database.hpp"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -86,7 +87,7 @@ File checked(const std::wstring& p,DWORD access,bool directory) {
  return file;
 }
 using Identity=std::array<DWORD,3>;
-struct Duplicate{};
+struct Duplicate{};struct MissingCodec{};
 Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<bool()>& cancelled,
                 const std::vector<Identity>& prior,Identity& id) {
  require(pol::path(p)&&GetDriveTypeW(p.substr(0,3).c_str())==DRIVE_FIXED,Error::denied);
@@ -124,44 +125,36 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
                        verified.dwVolumeSerialNumber,verified.nFileIndexHigh,verified.nFileIndexLow)&&
          GetFileSizeEx(binary.h,&length)&&length.QuadPart>=0&&
          std::uint64_t(length.QuadPart)==size,Error::denied);
- BYTE sig[4]{}; DWORD got{};
- require(ReadFile(binary.h,sig,4,&got,nullptr)&&got==4,Error::io);
- bool png=kind==pol::Type::png;
- const CLSID* cls=nullptr; bool signature=false;
+ DWORD got{};Bytes bytes(size,0);require(ReadFile(binary.h,bytes.data(),DWORD(size),&got,nullptr)&&got==size,Error::io);
+ image_id::Info desc;try{desc=image_id::identify(kind,bytes);}catch(const std::invalid_argument&){throw Failure{Error::invalid};}
+ const CLSID* cls=nullptr;Bytes wrapped;
  switch(kind){
- case pol::Type::png: cls=&CLSID_WICPngDecoder;signature=!memcmp(sig,"\x89PNG",4);break;
- case pol::Type::jpeg: cls=&CLSID_WICJpegDecoder;signature=sig[0]==0xff&&sig[1]==0xd8&&sig[2]==0xff;break;
- case pol::Type::bmp: cls=&CLSID_WICBmpDecoder;signature=sig[0]=='B'&&sig[1]=='M';break;
- default:throw Failure{Error::unsupported};
+ case pol::Type::png:cls=&CLSID_WICPngDecoder;break;case pol::Type::jpeg:cls=&CLSID_WICJpegDecoder;break;
+ case pol::Type::dib:{auto n=image_id::get(bytes,0,4);require(size>=40&&n<=size&&image_id::get(bytes,12,2)==1,Error::invalid);
+ auto bits=image_id::get(bytes,14,2),c=image_id::get(bytes,16,4);require((bits==24||bits==32)&&(c==BI_RGB||(bits==32&&c==BI_BITFIELDS&&n>=108))&&!image_id::get(bytes,32,4),Error::unsupported);
+ BITMAPFILEHEADER fh{};fh.bfType=0x4d42;fh.bfSize=DWORD(size+sizeof(fh));fh.bfOffBits=DWORD(sizeof(fh)+n);
+ wrapped.resize(fh.bfSize);memcpy(wrapped.data(),&fh,sizeof(fh));memcpy(wrapped.data()+sizeof(fh),bytes.data(),bytes.size());[[fallthrough]];}
+ case pol::Type::bmp:cls=&CLSID_WICBmpDecoder;break;case pol::Type::gif:cls=&CLSID_WICGifDecoder;break;case pol::Type::tiff:cls=&CLSID_WICTiffDecoder;break;
+ case pol::Type::ico:cls=&CLSID_WICIcoDecoder;break;case pol::Type::webp:cls=&CLSID_WICWebpDecoder;break;
+ case pol::Type::avif:case pol::Type::heif:cls=&CLSID_WICHeifDecoder;break;default:throw Failure{Error::unsupported};
  }
- require(signature,Error::invalid);
- require(!cancelled||!cancelled(),Error::denied);
- Bytes bytes(size,0);memcpy(bytes.data(),sig,4);
- require(ReadFile(binary.h,bytes.data()+4,DWORD(size-4),&got,nullptr)&&got==size-4,Error::io);
- ComPtr<IWICImagingFactory> wic; ComPtr<IWICStream> stream;
- ComPtr<IWICBitmapDecoder> dec; ComPtr<IWICBitmapFrameDecode> frame; ComPtr<IWICFormatConverter> cv;
- auto check=[](HRESULT hr){require(SUCCEEDED(hr),Error::invalid);};
- check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic)));
- check(wic->CreateStream(&stream));check(stream->InitializeFromMemory(bytes.data(),DWORD(bytes.size())));
- // Fixed platform codec, no arbitrary/shell handlers or auto-download.
- require(SUCCEEDED(CoCreateInstance(*cls,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dec))),Error::unsupported);
- check(dec->Initialize(stream.Get(),WICDecodeMetadataCacheOnDemand));
- check(dec->GetFrame(0,&frame));UINT w=0,h=0;check(frame->GetSize(&w,&h));
- auto rasterBytes=40+uint64_t(w)*h*4;
- require(pol::dimensions(w,h)&&pol::fits(png?size:rasterBytes,used),Error::full);
- auto decoded=dib32(w,h);check(wic->CreateFormatConverter(&cv));
- check(cv->Initialize(frame.Get(),GUID_WICPixelFormat32bppBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
+ const auto check=[](HRESULT hr){if(hr==REGDB_E_CLASSNOTREG||hr==WINCODEC_ERR_COMPONENTNOTFOUND)throw MissingCodec{};require(SUCCEEDED(hr),Error::invalid);};
+ auto& in=wrapped.empty()?bytes:wrapped;ComPtr<IWICImagingFactory> fac;ComPtr<IWICStream> stream;ComPtr<IWICBitmapDecoder> dec;
+ check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&fac)));check(fac->CreateStream(&stream));check(stream->InitializeFromMemory(in.data(),DWORD(in.size())));
+ check(CoCreateInstance(*cls,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dec)));check(dec->Initialize(stream.Get(),WICDecodeMetadataCacheOnDemand));
+ UINT count=0;check(dec->GetFrameCount(&count));require(count&&count<=256,Error::full);unsigned frames=std::max(count,desc.frames);
+ if(kind==pol::Type::gif)require(uint64_t(image_id::get(bytes,6,2))*image_id::get(bytes,8,2)*frames<=32000000,Error::full);
+ uint64_t total=0;Image display{};
+ for(UINT i=0;i<count;i++){if(cancelled&&cancelled())throw Failure{Error::denied};ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICFormatConverter> cv;
+ check(dec->GetFrame(i,&frame));UINT w=0,h=0;check(frame->GetSize(&w,&h));require(pol::dimensions(w,h),Error::full);total+=uint64_t(w)*h;
+ require(total<=32000000&&pol::fits(bytes.size()+wrapped.size()+display.bytes.size()+40+uint64_t(w)*h*4,used),Error::full);
+ auto decoded=dib32(w,h);check(fac->CreateFormatConverter(&cv));check(cv->Initialize(frame.Get(),GUID_WICPixelFormat32bppBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
  check(cv->CopyPixels(nullptr,w*4,w*h*4,decoded.bytes.data()+40));
- if(kind==pol::Type::jpeg)return decoded; // unchanged JPEG storage
- if(!png){
-   if(cancelled&&cancelled())throw Failure{Error::denied};
-   auto compressed=encodeImportPng(std::move(decoded));
-   require(pol::fits(compressed.size(),used),Error::full);
-   auto im=parse_image(compressed,Encoding::png);
-   require(im&&im->width==w&&im->height==h,Error::invalid);
-   return std::move(*im);
- }
- auto im=parse_image(bytes,Encoding::png);require(im&&im->width==w&&im->height==h,Error::invalid);return std::move(*im);
+ if(i==0){if(kind==pol::Type::png&&std::string_view(desc.ext)=="png"){auto im=parse_image(bytes,Encoding::png);require(im&&im->width==w&&im->height==h,Error::invalid);display=std::move(*im);}
+ else if(kind==pol::Type::jpeg)display=std::move(decoded);
+ else{auto data=encodeImportPng(std::move(decoded));auto im=parse_image(data,Encoding::png);require(im&&im->width==w&&im->height==h,Error::invalid);display=std::move(*im);}}}
+ require(pol::fits(bytes.size()+display.bytes.size(),used),Error::full);
+ display.original=std::make_shared<Original>(Original{desc.ext,frames,std::move(bytes)});return display;
 }
 } // namespace
 bool Registration::bind(HWND w,std::function<bool()> a,std::function<bool(std::vector<std::wstring>)> r) {
@@ -180,14 +173,15 @@ Batch prepare(const std::vector<std::wstring>& paths,const std::function<bool()>
   seen.push_back(p);
   try {
    Identity id{};auto entry=readOne(p,used,cancelled,ids,id);ids.push_back(id);
-   if(auto im=std::get_if<Image>(&entry)){used+=im->bytes.size();++b.images;}else ++b.metadata;
-   b.preview.push_back({name,std::holds_alternative<Image>(entry)?L"画像本体 → 画像履歴":L"パス情報のみ → ファイル履歴"});
+   if(auto im=std::get_if<Image>(&entry)){used+=im->bytes.size()+im->original->bytes.size();++b.images;}else ++b.metadata;
+   b.preview.push_back({name,std::holds_alternative<Image>(entry)?L"原形式を保存 / "+std::to_wstring(std::get<Image>(entry).original->frames)+L"面・画面表示は先頭面":L"パス情報のみ → ファイル履歴"});
    b.entries.push_back(std::move(entry));
   } catch(const Duplicate&){duplicate();}
+  catch(const MissingCodec&){++b.skipped;++b.missingCodecs;b.preview.push_back({name,L"保存しません：Windowsの画像デコーダーがありません"});}
   catch(const Failure& e){++b.skipped;
     const wchar_t* reason=e.code==Error::full?L"画像サイズ・画素数・合計の上限":
        e.code==Error::denied?L"パス・アクセス権・配置が対象外":
-       e.code==Error::unsupported?L"未対応の画像形式、または標準コーデックなし":
+       e.code==Error::unsupported?L"未対応の形式・構造":
        e.code==Error::invalid?L"形式が一致しないか画像が破損":L"読み取りまたは画像変換に失敗";
     b.preview.push_back({name,L"保存しません："+std::wstring(reason)});
   }

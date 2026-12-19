@@ -44,6 +44,15 @@ inline void verify(sqlite3 *db) {
                      "totals','added','removed')") == 8,
           Error::corrupt);
 }
+// Integrity check for accidental damage, not authentication.
+inline Id sourceHash(const Bytes& b){uint64_t h=14695981039346656037ULL;for(auto x:b)h=(h^x)*1099511628211ULL;return static_cast<Id>(h);}
+inline Original checkedSource(Statement& q){auto e=q.str();auto n=q.unsigned32(1);
+ require(clipboard_name(e)&&n>0&&n<=256&&q.num(2)>0&&q.num(2)<=16*1024*1024,Error::corrupt);
+ auto b=q.blob(3);require(sourceHash(b)==q.num(4),Error::corrupt);return {std::move(e),n,std::move(b)};}
+inline void verifySources(sqlite3* db){require(!Statement(db,"PRAGMA foreign_key_check").next(),Error::corrupt);
+ if(!scalar(db,"SELECT count(*) FROM sqlite_schema WHERE name='imported_originals'"))return;
+ Statement q(db,"SELECT ext,frames,length(raw),raw,checksum,kind,origin FROM imported_originals JOIN history ON event=history.id");
+ while(q.next()){require(q.num(5)==int(Kind::image)&&q.num(6)==int(Origin::drop),Error::corrupt);checkedSource(q);}}
 inline Connection initialize(const fs::path &path) {
   bool fresh = !fs::exists(path);
   if (!fresh)

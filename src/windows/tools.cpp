@@ -42,9 +42,9 @@ bool dragOut(HWND hwnd, const Payload &payload) {
     if (!add(CF_UNICODETEXT, text.c_str(), (text.size() + 1) * 2))
       return false;
   } else if (auto im = std::get_if<Image>(&payload)) {
-    auto bitmap = raster(*im);
-    if (!add(CF_DIB, bitmap.bytes.data(), bitmap.bytes.size()))
-      return false;
+    if(im->original){auto& o=*im->original;auto n=clipboard_name(o.ext);if(!n||!add(RegisterClipboardFormatW(n),o.bytes.data(),o.bytes.size()))return false;}
+    else{auto bitmap = raster(*im);
+    if (!add(CF_DIB, bitmap.bytes.data(), bitmap.bytes.size()))return false;}
   } else
     return false;
   DWORD effect = 0;

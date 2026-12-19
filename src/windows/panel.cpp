@@ -390,6 +390,9 @@ bool Panel::render(HDC dc, int w, int h) {
         auto b = grid.action(i%3, 3, i/3);
         button(b.x, b.y, b.w, 110+i, names[i], i == 0);
       }
+    } else if (page == ui::Workspace::dropReport) {
+      const auto b=grid.field(page,2);block(16,b.y-5,grid.content(),b.h+10,soft);
+      label(L"読み取り専用 / 選択してコピーできます",16,barY,grid.content(),31,14,fg,true,true);
     } else if (page == ui::Workspace::comparison) {
       const auto b=grid.field(page,2);
       block(16,b.y-5,grid.content(),b.h+10,soft);
@@ -583,10 +586,10 @@ bool Panel::render(HDC dc, int w, int h) {
         bar(1, {{54, L"絞り込み"},
                   {56, L"複数選択"},
                   {57, L"まとめて"},
-                  {58, L"順送り"},
+                  {58, L"順送り"}, {189,L"取り込み"},
                   {59, L"ツール"}});
       else
-        bar(1, {{54, L"絞り込み"}, {56, L"複数選択"}, {66, L"保存先"}, {59, L"ツール"}});
+        bar(1, {{54, L"絞り込み"}, {56, L"複数選択"}, {66, L"保存先"}, {189,L"取り込み"}, {59, L"ツール"}});
     }
   }
   if (!notice.empty())
@@ -1226,7 +1229,7 @@ void Panel::layout() {
   for (int i = 0; i < 5; i++) {
     bool show = page == ui::Workspace::retention || (page == 2 && i < 3) || (i == 2 && page >= 3 && page <= 9 && page != 6)
                 || (page == ui::Workspace::result && (i == 2 || i == 3))
-                || (page == ui::Workspace::comparison && i == 2)
+                || ((page == ui::Workspace::comparison || page == ui::Workspace::dropReport) && i == 2)
                 || (page == ui::Workspace::resize && i < 2)
                 || (page == ui::Workspace::shelfEdit && i < 2)
                 || ((page == ui::Workspace::jpeg || page == ui::Workspace::shortcut || page == ui::Workspace::shelfFilter) && i == 0);
@@ -1260,7 +1263,7 @@ void Panel::form(int n, std::wstring title, std::wstring body,
   buttons.clear();
   SetWindowText(fields[0], name.c_str());
   SetWindowText(fields[1], group.c_str());
-  SendMessage(fields[2], EM_SETREADONLY, n == ui::Workspace::result || n == ui::Workspace::comparison, 0);
+  SendMessage(fields[2], EM_SETREADONLY, n == ui::Workspace::result || n == ui::Workspace::dropReport || n == ui::Workspace::comparison, 0);
   SetWindowText(fields[2], body.c_str());
   if (!keepDraft) {
     translationStatus.clear();
@@ -1272,7 +1275,7 @@ void Panel::form(int n, std::wstring title, std::wstring body,
       SendMessage(f, EM_EMPTYUNDOBUFFER, 0, 0);
   layout();
   SetFocus(n == ui::Workspace::shelfEdit || n == ui::Workspace::shelfFilter || n == ui::Workspace::shortcut || n == ui::Workspace::retention || n == 2 || n == ui::Workspace::resize || n == ui::Workspace::jpeg ? fields[0] :
-           (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result || n == ui::Workspace::comparison ? fields[2] : hwnd);
+           (n >= 3 && n <= 9 && n != 6) || n == ui::Workspace::result || n == ui::Workspace::dropReport || n == ui::Workspace::comparison ? fields[2] : hwnd);
 }
 void Panel::action(int id) {
   if (id>=148 && id<=150 && (page || detail || tab || ephemeral || batch.tab!=0 ||

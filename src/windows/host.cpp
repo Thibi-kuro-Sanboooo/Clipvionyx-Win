@@ -47,7 +47,7 @@ public:
   }
   void resetCapture() {
     cancelDrop();
-    if(dropPage())p.form(0,L"");
+    if(dropPage()||p.page==ui::Workspace::dropReport)p.form(0,L"");
     const auto baseline=GetClipboardSequenceNumber();
     resetIndex(baseline);
     KillTimer(p.hwnd, 1);
@@ -392,7 +392,7 @@ public:
     p.show();
   }
   void hide() {
-    if(dropPage()){cancelDrop();p.form(0,L"");}
+    if(dropPage()||p.page==ui::Workspace::dropReport){cancelDrop();p.form(0,L"");}
     if (!hasTray) {
       quit();
       return;
@@ -598,7 +598,7 @@ static LRESULT CALLBACK events(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR,
     app.issue();
     return 0;
   case WM_ACTIVATE:
-    if (LOWORD(w) == WA_INACTIVE && !app.dropPage() && app.hasTray && app.p.autoHide &&
+    if (LOWORD(w) == WA_INACTIVE && !app.holdDropOpen() && app.hasTray && app.p.autoHide &&
         IsWindowVisible(h))
       app.hide();
     break;

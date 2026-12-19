@@ -25,7 +25,7 @@ inline Ack snapshot(const std::string &directory, CopyMode mode) {
     int rc = sqlite3_backup_step(handle, -1);
     check(sqlite3_backup_finish(handle));
     require(rc == SQLITE_DONE, Error::io);
-    verify(dst.get());
+    verify(dst.get());verifySources(dst.get());
     {
       Statement integrity(dst.get(), "PRAGMA integrity_check");
       integrity.expect();
