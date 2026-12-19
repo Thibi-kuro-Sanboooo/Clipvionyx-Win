@@ -1,4 +1,4 @@
-"""Package a pinned Clipvionyx Git tree, inheriting the previous standalone BuildKit."""
+"""Package a pinned Clipvionyx Git tree, using its fixed official SQLite dependency and the previous release file inventory."""
 import argparse, hashlib, os, pathlib, re, subprocess, tempfile, zipfile
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
@@ -13,7 +13,7 @@ def safe(path):
 def write(path, root, files):
     with ZipFile(path,"x",ZIP_DEFLATED) as z:
         for name, data in [("",b"")]+sorted(files.items()):
-            i=ZipInfo(root+"/"+name,(2026,12,18,0,0,0));i.compress_type=ZIP_DEFLATED
+            i=ZipInfo(root+"/"+name,(2026,12,19,0,0,0));i.compress_type=ZIP_DEFLATED
             i.create_system=3;i.external_attr=((0o40755 if not name else 0o100644)<<16) | (16 if not name else 0)
             z.writestr(i,data)
     with ZipFile(path) as z:
@@ -25,10 +25,8 @@ def write(path, root, files):
             if z.read(root+"/"+n)!=v:raise ValueError("member bytes: "+n)
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--commit",required=True);ap.add_argument("--previous",type=Path,required=True)
+    ap.add_argument("--commit",required=True);ap.add_argument("--sqlite",type=Path,required=True)
     ap.add_argument("--out",type=Path,required=True);a=ap.parse_args()
-    shaold="cfddecb9e78d879267f79ecb3a5d1113f009373c8147015f915d3618fb6bf41c"
-    if sha(a.previous.read_bytes())!=shaold:raise ValueError("not the released v0.12.0 Kit")
     src=git("rev-parse","--verify",a.commit+"^{commit}").decode().strip()
     tree=git("rev-parse",src+"^{tree}").decode().strip();files={}
     for rec in git("ls-tree","-r","-z",src).split(bytes(1)):
@@ -38,13 +36,12 @@ def main():
         if typ!="blob" or mode not in ("100644","100755"):raise ValueError("nonregular "+name)
         files[name]=git("cat-file","blob",blob)
     if len(files)!=len(set(x.casefold() for x in files)) or "BUILD.bat" not in files:raise ValueError("tree check")
-    prefix="Clipvionyx-v0.13.0-Preview"
+    prefix="Clipvionyx-v0.14.0-Preview"
     if prefix.encode() not in files["BUILD.bat"]:raise ValueError("version mismatch")
-    oldroot="Clipvionyx-v0.12.0-Preview-BuildKit/"
-    with ZipFile(a.previous) as old:
-        if old.testzip() or any(not n.startswith(oldroot) for n in old.namelist()):raise ValueError("previous kit layout")
-        rawvendor=old.read(oldroot+"vendor/sqlite.zip")
-        required={n[len(oldroot):] for n in old.namelist() if not n.endswith("/")}
+    oldsrc="5f6b1bcc7b72c033c5129fb705a164c0ce651436"
+    required=set(git("ls-tree","-r","-z","--name-only",oldsrc).decode().split(chr(0))[:-1])
+    required.update({"vendor/sqlite.zip","SHA256SUMS.txt","SOURCE-TREE.txt"})
+    rawvendor=a.sqlite.read_bytes()
     if sha(rawvendor)!="c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782":raise ValueError("SQLite mismatch")
     a.out.mkdir(parents=True,exist_ok=True)
     published=[a.out/(prefix+"-"+k+".zip") for k in ("Source","BuildKit")]+[a.out/(prefix+"-SHA256SUMS.txt")]

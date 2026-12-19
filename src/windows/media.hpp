@@ -14,7 +14,7 @@ Bytes encode(const Image &, bool jpeg, int quality = 78);
 struct Library : Pictures {
   fs::path dir;
   std::mutex snapshot;
-  explicit Library(fs::path);
+  explicit Library(fs::path,bool createFolders=true);
   std::string put(const Image &, Millis) override;
   Bytes get(const std::string &, Encoding) override;
   bool drop(const std::string &) override;

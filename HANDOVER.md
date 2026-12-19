@@ -1,5 +1,7 @@
 # HANDOVER — Clipvionyx-Win
 
+**v0.14.0 Preview（Windows実機確認待ち）**：[修正根拠・世代管理の保護範囲・開発側の検証・一括受入手順](docs/VERIFICATION-0.14.0.md)。以下の旧版記録は履歴。
+
 v0.13.0 Preview: 通常履歴の「取り込み」、原形式保存、時系列画像を黙って静止画化しない再利用、定型文グループ操作。対象形式別の前提・未対応・Windows受入手順は [原本/形式対応表](docs/ROUND13-IMAGE-MATRIX.md)。
 
 

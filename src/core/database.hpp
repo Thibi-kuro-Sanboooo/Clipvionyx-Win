@@ -78,10 +78,13 @@ inline void utf8(std::string_view s) {
       require((s[i++] & 0xc0) == 0x80);
   }
 }
-inline fs::path root(const std::string &dir) {
+inline fs::path native_path(std::string_view dir) {
   utf8(dir);
   require(dir.find('\0') == std::string::npos);
-  fs::path p = fs::path(std::u8string(dir.begin(), dir.end()));
+  return fs::path(std::u8string(dir.begin(), dir.end()));
+}
+inline fs::path root(const std::string &dir) {
+  fs::path p=native_path(dir);
   require(p.is_absolute() && fs::is_directory(p));
   return p;
 }

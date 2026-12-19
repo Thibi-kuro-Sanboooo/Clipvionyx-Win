@@ -4,11 +4,11 @@ cd /d "%~dp0" || goto :fail
 set "ROOT=%CD%"
 set "LOG=%CD%\BUILD.log"
 set "MAP="
-set "NAME=Clipvionyx-v0.13.0-Preview"
+set "NAME=Clipvionyx-v0.14.0-Preview"
 set "DEST=%NAME%"
 if exist "%DEST%" set "DEST=%NAME%-%RANDOM%"
 if exist "%DEST%.zip" set "DEST=%NAME%-%RANDOM%"
-echo Clipvionyx v0.13.0 Preview - Windows x64 > "%LOG%"
+echo Clipvionyx v0.14.0 Preview - Windows x64 > "%LOG%"
 echo Checking Visual Studio, SDK, CMake, Ninja and SQLite...
 if not exist "vendor\sqlite.zip" (
  echo Missing vendor\sqlite.zip. Extract the complete BuildKit.>> "%LOG%"
@@ -59,7 +59,7 @@ set "PATH=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%VSROO
 where cl.exe && where cmake.exe && where ninja.exe || exit /b 6
 cmake --fresh -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 7
 cmake --build build -j 2 || exit /b 8
-ctest --test-dir build --output-on-failure -E core_scale || exit /b 9
+ctest --test-dir build --verbose --output-on-failure -E core_scale || exit /b 9
 if exist "%DEST%" exit /b 10
 mkdir "%DEST%" || exit /b 11
 copy /y "build\src\windows\Clipvionyx.exe" "%DEST%\" || exit /b 12

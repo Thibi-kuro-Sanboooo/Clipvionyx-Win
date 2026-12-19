@@ -12,7 +12,7 @@ using namespace clipvionyx;
 int main() {
   CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
   auto root =
-      fs::current_path() / L"media-test" / std::to_wstring(GetTickCount64());
+      fs::current_path() / L"世代管理 𠮷📎" / L"media-test" / std::to_wstring(GetTickCount64());
   auto dir = root / L"data";
   fs::create_directories(dir);
   auto path = utf8(dir.native());
@@ -97,8 +97,46 @@ int main() {
   CHECK(blocker!=INVALID_HANDLE_VALUE);bool failed=false;
   try { atomic_save(orderPath,Bytes{0},true); } catch (...) {failed=true;}
   CloseHandle(blocker);CHECK(failed && load_file(orderPath)==orderData);
-  backupData(dir, false);
-  backupData(dir, true);
+  auto pref=root/L"preferences.txt";
+  atomic_save(pref,Bytes{1,2}); // synthetic byte-for-byte sidecar
+  backupData(dir,false);
+  auto first=backupGenerations(root);
+  CHECK(first.size()==1&&first[0].available&&first[0].bytes>0);
+  auto oldest=first[0].name;auto oldDb=root/oldest/L"data"/L"clipboard.db";
+  auto oldDbBytes=load_file(oldDb);
+  atomic_save(pref,Bytes{3,4},true);
+  backupData(dir,false);
+  auto rows=backupGenerations(root);
+  CHECK(rows.size()==2&&rows[0].time>rows[1].time&&rows[1].name==oldest);
+  auto second=rows[0].name;
+  bool refused=false;try{backupData(dir,true,L"../data");}catch(...){refused=true;}CHECK(refused);
+  // A pending stage and an incomplete generation must never be restore sources.
+  CHECK(fs::create_directory(root/L"pending-1000000000000"));
+  CHECK(fs::create_directory(root/L"Backup-1000000000000"));
+  auto partial=backupGenerations(root);
+  CHECK(partial.size()==3&&!partial.back().available);
+  // Corrupt synthetic sidecar prevents publication, preserving previous archive bytes.
+  atomic_save(indexFile,Bytes{0xff},true);refused=false;
+  try{backupData(dir,false);}catch(...){refused=true;}CHECK(refused);
+  CHECK(backupGenerations(root).size()==3&&load_file(oldDb)==oldDbBytes);
+  atomic_save(indexFile,indexBytes,true);
+  // A locked sidecar cannot turn a partial copy into a published generation.
+  HANDLE held=CreateFileW(pref.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+  CHECK(held!=INVALID_HANDLE_VALUE);refused=false;
+  try{backupData(dir,false);}catch(...){refused=true;}CloseHandle(held);
+  CHECK(refused&&backupGenerations(root).size()==3&&load_file(oldDb)==oldDbBytes);
+  CHECK(fs::remove(root/L"Backup-1000000000000")); // our empty test fixture only
+  const auto policy=root/L"backup-limits.txt";atomic_save(policy,Bytes{'1',' ','0','\n'});
+  backupData(dir,false);CHECK(backupGenerations(root).size()==3);
+  refused=false;try{backupData(dir,false);}catch(...){refused=true;}
+  CHECK(refused&&backupGenerations(root).size()==3&&load_file(oldDb)==oldDbBytes);
+  backupData(dir,true,oldest);
+  // Prove the explicitly chosen older generation is used, not the latest.
+  int restoredCount=0;for(auto& e:fs::directory_iterator(root))
+    if(e.path().filename().wstring().starts_with(L"Restored-")){
+      auto bytes=load_file(e.path()/L"preferences.txt");CHECK(bytes==Bytes({1,2}));++restoredCount;}
+  CHECK(restoredCount==1&&load_file(pref)==Bytes({3,4}));
+  backupData(dir,true); // original latest-generation entry point remains usable
   bool restored=false;
   for (auto &e : fs::directory_iterator(root))
     if (e.path().filename().wstring().starts_with(L"Restored-")) {

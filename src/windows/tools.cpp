@@ -80,30 +80,84 @@ bool startup(bool enable, bool modify) {
   }
   return false;
 }
-void backupData(const fs::path &dir, bool restore) {
-  auto base = dir.parent_path();
-  auto src = dir;
-  if (restore) {
-    fs::path latest;
-    for (auto &e : fs::directory_iterator(base))
-      if (e.is_directory() &&
-          e.path().filename().wstring().starts_with(L"Backup-") &&
-          fs::exists(e.path() / L"data" / L"clipboard.db"))
-        latest = std::max(latest, e.path());
-    require(!latest.empty(), Error::missing);
-    src = latest / L"data";
+namespace {
+using ui::image_shelf::regular;
+using ui::image_shelf::safeDirectory;
+std::uint64_t treeBytes(const fs::path& path){
+  require(safeDirectory(path),Error::denied);std::uint64_t n=0;
+  for(const auto& item:fs::recursive_directory_iterator(path)) {
+    auto attr=GetFileAttributesW(item.path().c_str());
+    require(attr!=INVALID_FILE_ATTRIBUTES && !(attr&FILE_ATTRIBUTE_REPARSE_POINT),Error::denied);
+    if(!(attr&FILE_ATTRIBUTE_DIRECTORY)){
+      auto size=item.file_size();require(size<=UINT64_MAX-n,Error::full);n+=size;
+    }
   }
-  auto stamp =
-      std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(
-                          std::chrono::system_clock::now().time_since_epoch())
-                          .count());
-  auto temp = base / (L"pending-" + stamp);
-  require(fs::create_directory(temp));
+  return n;
+}
+}
+std::vector<BackupGeneration> backupGenerations(const fs::path& base){
+  require(safeDirectory(base),Error::denied);
+  std::vector<BackupGeneration> out;
+  for(const auto& e:fs::directory_iterator(base)){
+    auto name=e.path().filename().wstring();auto t=generations::stamp(name);if(!t)continue;
+    BackupGeneration row{name,*t,0,false};
+    try{row.bytes=treeBytes(e.path());row.available=safeDirectory(e.path()/L"data") &&
+      regular(GetFileAttributesW((e.path()/L"data"/L"clipboard.db").c_str()));}
+    catch(...){/* Display inaccessible/reparse/incomplete entries as unavailable. */}
+    out.push_back(row);
+  }
+  std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.time>b.time;});return out;
+}
+generations::Policy loadBackupPolicy(const fs::path& base){
+  auto file=base/L"backup-limits.txt";auto a=GetFileAttributesW(file.c_str());
+  if(a==INVALID_FILE_ATTRIBUTES){require(GetLastError()==ERROR_FILE_NOT_FOUND,Error::denied);return {};}
+  require(regular(a),Error::denied);auto raw=load_file(file,64);
+  auto parsed=generations::Policy::parse(std::string(raw.begin(),raw.end()));require(bool(parsed),Error::corrupt);return *parsed;
+}
+void backupData(const fs::path &dir, bool restore,const std::wstring& selected) {
+  auto base=dir.parent_path();auto src=dir;require(safeDirectory(base)&&safeDirectory(dir),Error::denied);
+  generations::Limits limits{};std::uint64_t existing=0,used=0;
+  if(restore){
+    std::wstring name=selected;
+    if(name.empty()){
+      auto rows=backupGenerations(base);
+      auto it=std::find_if(rows.begin(),rows.end(),[](const auto& r){return r.available;});
+      require(it!=rows.end(),Error::missing);name=it->name;
+    }
+    require(bool(generations::stamp(name)),Error::invalid);auto generation=base/name;
+    require(safeDirectory(generation)&&safeDirectory(generation/L"data"),Error::denied);
+    src=generation/L"data";
+  }else{
+    limits=loadBackupPolicy(base).limits();
+    if(limits.count||limits.bytes){
+      for(const auto& e:backupGenerations(base)){
+        require(e.available&&e.bytes<=UINT64_MAX-used,Error::denied);++existing;used+=e.bytes;
+      }
+      require(limits.permits(existing,used,0),Error::full);
+    }
+  }
+  require(regular(GetFileAttributesW((src/L"clipboard.db").c_str())),Error::denied);
+  auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  std::wstring stamp;fs::path temp;bool reserved=false;
+  // Keep the existing timestamp convention, including back-to-back requests.
+  // Atomic reservation and nonreplacing publish protect against collisions.
+  for(int i=0;i<1000&&!reserved;i++){
+    stamp=std::to_wstring(ms+i);
+    if(fs::exists(base/(L"Backup-"+stamp)) || fs::exists(base/(L"Restored-"+stamp)))continue;
+    temp=base/(L"pending-"+stamp);reserved=fs::create_directory(temp);
+  }
+  require(reserved,Error::busy);
+  // This new private stage alone may be cleaned; never traverse an old
+  // generation or remove an unrecognized linked/reparse tree.
+  struct Stage{fs::path path;bool published=false;~Stage(){if(!published)try{
+    (void)treeBytes(path);fs::remove_all(path);
+  }catch(...){/* retained pending directory is not a generation */}}} stage{temp};
   auto dst = temp / L"data";
   fs::create_directory(dst);
   auto db = detail::connect(src / L"clipboard.db", SQLITE_OPEN_READONLY);
   detail::copy_db(db.get(), dst / L"clipboard.db");
-  Library from(src), to(dst);
+  Library from(src,false), to(dst);
   auto snapshot = detail::connect(dst / L"clipboard.db", SQLITE_OPEN_READONLY);
   {
     detail::Statement q(snapshot.get(),
@@ -118,10 +172,14 @@ void backupData(const fs::path &dir, bool restore) {
       to.get(key, Encoding(q.num(1)));
     }
   }
-  snapshot.reset();
-  for (auto n : {L"preferences.txt", L"exclude.txt"})
-    if (fs::exists(src.parent_path() / n))
-      fs::copy_file(src.parent_path() / n, temp / n);
+  require(!detail::Statement(snapshot.get(),"PRAGMA foreign_key_check").next(),Error::corrupt);
+  snapshot.reset();db.reset();
+  for(auto n:{L"preferences.txt", L"exclude.txt", L"backup-limits.txt"}){
+    auto file=src.parent_path()/n;auto a=GetFileAttributesW(file.c_str());
+    if(a==INVALID_FILE_ATTRIBUTES){require(GetLastError()==ERROR_FILE_NOT_FOUND,Error::io);continue;}
+    require(regular(a),Error::denied);fs::copy_file(file,temp/n);
+  }
+  (void)loadBackupPolicy(temp);
   auto shelf = src.parent_path() / L"ImageSnippets";
   if (fs::exists(shelf)) {
     require(!(GetFileAttributes(shelf.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
@@ -144,9 +202,16 @@ void backupData(const fs::path &dir, bool restore) {
         fs::copy_file(e.path(), temp / L"ImageSnippets" / e.path().filename());
       }
   }
+  if(fs::exists(temp/L"ImageSnippets")){
+    auto dir=temp/L"ImageSnippets";
+    require(ui::image_shelf::readCatalog(dir).has_value()&&ui::image_shelf::readOrder(dir).has_value(),Error::corrupt);
+  }
+  if(!restore && limits.bytes)require(limits.permits(existing,used,treeBytes(temp)),Error::full);
   if (restore)
     fs::copy_file(exe(), temp / L"Clipvionyx.exe");
-  fs::rename(temp, base / ((restore ? L"Restored-" : L"Backup-") + stamp));
+  auto final=base/((restore?L"Restored-":L"Backup-")+stamp);
+  require(MoveFileExW(temp.c_str(),final.c_str(),MOVEFILE_WRITE_THROUGH)!=FALSE,Error::io);
+  stage.published=true;
 }
 std::wstring colorText(std::wstring text) {
   detail::Pixel p{};

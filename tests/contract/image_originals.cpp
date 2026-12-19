@@ -8,8 +8,9 @@
 using namespace clipvionyx;
 using namespace clipvionyx::image_id;
 #define CHECK(v) do{if(!(v)){std::cerr<<__LINE__<<'\n';return 1;}}while(false)
-int main(int argc,char**argv){
-  CHECK(argc==2);std::filesystem::path dir(argv[1]);
+int main(){
+  constexpr std::string_view source=R13_FIXTURES;
+  std::filesystem::path dir(std::u8string(source.begin(),source.end()));
   auto read=[&](const char* name){std::ifstream f(dir/name,std::ios::binary);if(!f)throw std::logic_error("missing fixture");return std::vector<uint8_t>(std::istreambuf_iterator<char>(f),{});};
   struct Example{const char* name;const char* ext;unsigned frames;};
   for(auto e:{Example{"one.png","png",1},{"two.apng","apng",2},{"one.jfif","jpg",1},{"one.bmp","bmp",1},{"one.dib","dib",1},{"one.gif","gif",1},{"one.webp","webp",1},{"two.webp","webp",2},{"two.gif","gif",2},{"two.tiff","tif",2},{"multi.ico","ico",2},{"one.avif","avif",1}}){

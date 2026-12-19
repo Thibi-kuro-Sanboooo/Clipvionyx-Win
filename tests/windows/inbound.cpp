@@ -71,11 +71,12 @@ int main(){
  }
  CHECK(restored);db.reset();
  for(auto f:{L"rotated.jpe",L"one.jfif",L"one.gif",L"two.apng",L"two.gif",L"two.tiff",L"multi.ico",L"one.webp",L"two.webp",L"one.avif",L"rect.svg",L"one.dib"}){
-   const auto fixturePath=fs::path(R13_FIXTURES)/f;CHECK(fs::is_regular_file(fixturePath));auto raw=load_file(fixturePath);
+   const auto fixturePath=fs::path(wide(R13_FIXTURES))/f;CHECK(fs::is_regular_file(fixturePath));auto raw=load_file(fixturePath);
    auto to=root/f;atomic_save(to,raw);auto a=incoming::prepare({to.wstring()});
    bool optional=to.extension()==L".webp"||to.extension()==L".avif";
    if(optional&&a.missingCodecs==1){CHECK(!a.images&&a.skipped==1);std::wcout<<f<<L": codec missing"<<std::endl;continue;}
    CHECK(a.images==1&&!a.skipped);auto im=std::get<Image>(a.entries[0]);if(to.stem()==L"rotated")CHECK(im.width==24&&im.height==32);CHECK(im.original&&im.original->bytes==raw);
+   std::wcout<<f<<L": decoded "<<im.width<<L"x"<<im.height<<L" frames="<<im.original->frames<<std::endl;
    const bool multi=to.stem()==L"two"||to.stem()==L"multi";CHECK(im.original->frames==(multi?2u:1u));
    fixture::clear();CHECK(publish((HWND)1,im));if(multi)CHECK(!fixture::available(CF_DIB)&&!fixture::available(CF_DIBV5));
    fixture::clear();

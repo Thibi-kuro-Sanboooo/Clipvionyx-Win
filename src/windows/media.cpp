@@ -101,8 +101,9 @@ static Bytes disk(const Image &im) {
   memcpy(data.data() + 14, im.bytes.data(), im.bytes.size());
   return data;
 }
-Library::Library(fs::path p) : dir(std::move(p)) {
+Library::Library(fs::path p,bool createFolders) : dir(std::move(p)) {
   safe(dir);
+  if(!createFolders)return; // Reading an archive must not create missing folders in it.
   folder(dir / "pictures");
   folder(dir / "thumbnails");
 }

@@ -543,6 +543,51 @@ void returnList() {
   p.form(0, L"");
   reload();
 }
+std::vector<BackupGeneration> backupRows;
+std::size_t backupPage=0;
+generations::Policy backupPolicy;
+static std::wstring backupTime(std::int64_t ms){
+  ULARGE_INTEGER ticks{};ticks.QuadPart=(ms+11644473600000LL)*10000ULL;
+  FILETIME utc{ticks.LowPart,ticks.HighPart},local{};SYSTEMTIME dt{};
+  if(!FileTimeToLocalFileTime(&utc,&local)||!FileTimeToSystemTime(&local,&dt))return std::to_wstring(ms);
+  wchar_t label[48]{};swprintf_s(label,L"%04u-%02u-%02u %02u:%02u:%02u.%03u",
+    unsigned(dt.wYear),unsigned(dt.wMonth),unsigned(dt.wDay),unsigned(dt.wHour),unsigned(dt.wMinute),unsigned(dt.wSecond),unsigned(dt.wMilliseconds));return label;
+}
+void generationMenu(){
+  toolPage=21;p.options.clear();auto start=backupPage*8;
+  auto limits=backupPolicy.limits();
+  p.options={{L"データ管理へ",L"世代は削除しません"},{L"一覧を再取得",L"この画面を開いた時だけ確認"},
+    {L"最大世代数："+(limits.count?std::to_wstring(limits.count):std::wstring(L"無制限")),L"押して変更：無制限 / 3 / 5 / 10 / 20"},
+    {L"最大容量："+(limits.bytes?std::to_wstring(limits.bytes/(1024*1024))+L" MiB":std::wstring(L"無制限")),L"超過時は新規作成を停止・旧世代は保持"},
+    {L"前の8件",L"より新しい世代"},{L"次の8件",L"より古い世代"}};
+  for(auto i=start;i<backupRows.size()&&i<start+8;++i){
+    const auto& row=backupRows[i];auto kib=row.bytes/1024+(row.bytes%1024!=0);
+    p.options.push_back({backupTime(row.time),row.available ? std::to_wstring(kib)+L" KiB・選択して復元" : L"利用不可：欠落・リンク・読取不能"});
+  }
+  p.form(6,L"世代一覧  "+std::to_wstring(backupRows.size())+L"件");
+}
+void loadGenerations(){
+  toolPage=21;p.options={{L"データ管理へ",L"変更なし"}};p.form(6,L"バックアップ世代を確認中");
+  auto epoch=p.workspace.epoch;auto base=root();
+  if(!worker.background(p.hwnd,[this,base,epoch]()->Action{
+    try {auto rows=backupGenerations(base);auto policy=loadBackupPolicy(base);
+      return [this,rows=std::move(rows),policy,epoch]()mutable{
+        if(closing||toolPage!=21||p.workspace.epoch!=epoch)return;
+        backupRows=std::move(rows);backupPage=0;backupPolicy=policy;generationMenu();};
+    }catch(...){return [this,epoch]{if(p.workspace.epoch==epoch){menu(3);p.notify(L"世代一覧または上限設定を読み取れません");}};}
+  })){menu(3);p.notify(L"ほかの処理が終わってから再試行してください");}
+}
+void snapshotTask(bool restore,std::wstring selected={}){
+  p.notify(L"データを検証中…");
+  if(!worker.background(p.hwnd,[this,restore,selected=std::move(selected)]()->Action{
+    std::wstring message;
+    try{std::unique_lock hold(library->snapshot);backupData(library->dir,restore,selected);
+        message=restore?L"別フォルダーへの復元が完了しました":L"新しい世代を作成しました";}
+    catch(const Failure& f){message=f.code==Error::full?L"容量または世代数の上限：既存世代は保持しました":
+      f.code==Error::corrupt?L"整合性を確認できません。既存データは保持しました":L"複製できません。保存先と選択世代を確認";}
+    catch(...){message=L"複製に失敗しました。既存データは保持しました";}
+    return [this,message]{if(!closing)p.notify(message);};})){issue();}
+}
 void menu(int kind) {
   toolPage = kind;
   if (kind == 0) {
@@ -563,7 +608,7 @@ void menu(int kind) {
         {L"起動時の設定", L"スタートアップの管理"},
         {L"画像フォルダー", L"日付別  /  PNG・BMP"},
         {L"データ管理", L"バックアップ・復元・キャッシュ"},
-        {L"バージョン情報", L"0.13.0 Preview   /   平文保存"}};
+        {L"バージョン情報", L"0.14.0 Preview   /   平文保存"}};
   } else if (kind == 1) {
     p.options = {
         {L"範囲 OCR", L"ドラッグで範囲指定"},
@@ -605,7 +650,8 @@ void menu(int kind) {
                  {L"画像の定型文", L"画像ライブラリを開く"},
                  {L"設定へ", L"一般・外観・保存"},
                  {L"全履歴の削除…", L"ピンを含む保存履歴"},
-                 {L"ファイルのドロップ受付",L"画像取り込み・パス情報の記録"}};
+                 {L"ファイルのドロップ受付",L"画像取り込み・パス情報の記録"},
+                 {L"バックアップ世代一覧",L"世代を選んで別フォルダーへ復元・上限設定"}};
   } else if (kind == 4) {
     bool on = startup(false, false);
     p.options = {{on ? L"自動起動を解除" : L"自動起動を有効化",
@@ -876,6 +922,19 @@ void updateOcr(bool enable, bool en) {
   showOcrSettings();
 }
 void option(int i) {
+  if(toolPage==21){
+    if(i==0){menu(3);return;}if(i==1){loadGenerations();return;}
+    if(i==2||i==3){auto next=backupPolicy;
+      if(i==2)next.countIndex=(next.countIndex+1)%5;else next.sizeIndex=(next.sizeIndex+1)%5;
+      auto text=next.encode();atomic_save(root()/L"backup-limits.txt",Bytes(text.begin(),text.end()),true);
+      backupPolicy=next;generationMenu();return;}
+    if(i==4){if(backupPage)--backupPage;generationMenu();return;}
+    if(i==5){if((backupPage+1)*8<backupRows.size())++backupPage;generationMenu();return;}
+    auto index=backupPage*8+std::size_t(i-6);if(i<6||index>=backupRows.size())return;
+    const auto& row=backupRows[index];if(!row.available){p.notify(L"この世代は復元できません");return;}
+    // Only generated, validated names are retained; never a user-supplied path.
+    snapshotTask(true,row.name);return;
+  }
   if (toolPage == 13) {
     if (i == 0) {
       if (autoOcr && !ocrAvailable(!english)) {
@@ -1071,7 +1130,7 @@ void option(int i) {
       return;
     case 13:
       p.form(
-          4, L"Clipvionyx  0.13.0 Preview",
+          4, L"Clipvionyx  0.14.0 Preview",
           L"Windows x64   /   SQLite "
           L"3.55."
           L"0\r\n履歴・設定・バックアップは平文です。\r\n自動起動だけが明示操作"
@@ -1208,25 +1267,8 @@ void option(int i) {
       p.form(6, L"保存履歴の削除  /  元に戻せません");
       return;
     }
-    if (i <= 1) {
-      p.notify(L"データを検証中…");
-      if (!worker.background(p.hwnd, [this, i] {
-            bool ok = true;
-            try {
-              // Pin current originals without blocking writes during file copies.
-              std::unique_lock hold(library->snapshot);
-              backupData(library->dir, i == 1);
-            } catch (...) {
-              ok = false;
-            }
-            return [this, ok] {
-              p.notify(ok ? L"別フォルダーへの複製が完了しました"
-                          : L"複製できません。保存先とバックアップを確認");
-            };
-          }))
-        issue();
-      return;
-    }
+    if (i<=1) {snapshotTask(i==1);return;}
+    if(i==8){loadGenerations();return;}
     if (i == 2)
       showFolder(root());
     if (i == 3) {

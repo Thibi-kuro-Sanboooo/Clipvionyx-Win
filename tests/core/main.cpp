@@ -188,9 +188,9 @@ void snippetOrder(const std::string& dir) {
 }
 void originalStore(const std::string& dir) {
  using namespace clipvionyx::detail;
- auto db=ok(open_store(dir));std::vector<Id> ids;std::vector<Bytes> payloads;
+ CHECK(path(native_path(dir))==dir);auto db=ok(open_store(dir));std::vector<Id> ids;std::vector<Bytes> payloads;
  for(auto name:{"two.apng","two.webp","two.gif","two.tiff"}){
-   std::ifstream f(fs::path(R13_FIXTURES)/name,std::ios::binary);CHECK(f.good());Bytes raw(std::istreambuf_iterator<char>(f),{});
+   std::ifstream f(native_path(R13_FIXTURES)/name,std::ios::binary);CHECK(f.good());Bytes raw(std::istreambuf_iterator<char>(f),{});
    auto im=dib(1,32,24);auto ext=std::string(name).substr(4);if(ext=="tiff")ext="tif";
    im.original=std::make_shared<Original>(Original{ext,2,raw});
    ids.push_back(ok(db->append({1,0,"Synthetic",Origin::drop,im})).id);payloads.push_back(raw);
@@ -201,11 +201,11 @@ void originalStore(const std::string& dir) {
  for(auto inst:{db.get(),fresh.get()})for(size_t n=0;n<ids.size();n++){
    auto im=std::get<Image>(ok(inst->read(ids[n])).payload);CHECK(im.original&&im.original->frames==2&&im.original->bytes==payloads[n]);
  }
- ok(db->erase(ids[0]));auto conn=connect(fs::path(dir)/"clipboard.db",SQLITE_OPEN_READWRITE);
+ ok(db->erase(ids[0]));auto conn=connect(native_path(dir)/"clipboard.db",SQLITE_OPEN_READWRITE);
  CHECK(!scalar(conn.get(),"SELECT count(*) FROM imported_originals WHERE event=?",ids[0]));
  run(conn.get(),"UPDATE imported_originals SET checksum=checksum+1 WHERE event=?",ids[1]);
  CHECK(failed(db->read(ids[1]),Error::corrupt));
- auto archive=connect(fs::path(dir)/"backup"/"clipboard.db",SQLITE_OPEN_READWRITE);run(archive.get(),"UPDATE imported_originals SET frames=0 WHERE event=?",ids[1]);
+ auto archive=connect(native_path(dir)/"backup"/"clipboard.db",SQLITE_OPEN_READWRITE);run(archive.get(),"UPDATE imported_originals SET frames=0 WHERE event=?",ids[1]);
  CHECK(guard([&]{verifySources(archive.get());return 0;}).index()==0);
 }
 void textBatchSuite(const std::string &dir) {
@@ -312,7 +312,7 @@ int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
   std::string suite = argv[1];
-  auto dir = fs::current_path() / fs::path(u8"合成📎") / suite /
+  auto dir = fs::current_path() / fs::path(u8"合成 𠮷📎") / suite /
              std::to_string(Clock::now().time_since_epoch().count());
   CHECK(fs::create_directories(dir));
   int result = 0;
