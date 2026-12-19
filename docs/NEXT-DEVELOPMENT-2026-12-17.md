@@ -1,3 +1,28 @@
+# 最新フェーズ指示 — v0.13.0 Preview Windows受入失敗後 / 2026-12-19 JST
+
+基準 dots/clip-r13-20261218 @ 99b116156dbd0b0cc93aa4095e50810c737304f8、配布ソース 5f6b1bcc7b72c033c5129fb705a164c0ce651436。開始時に最新HEAD、AI-Development-Bridge最新main、AGENTS/HANDOVER/DESIGN-INTENT/ROADMAP/STATUS/TEST-PLAN、担当と競合を再照合。管理枝は実装起点ではない。旧節の未完要求・対象外条件を継承。第14回以降のモデル運用は最新統括指示に従う。
+
+## Windows実機報告（利用者提供 BUILD.log、v0.13.0）
+- Windows x64、VS2022 Developer Command Prompt 17.14.41、MSVC 14.44.35207 / compiler 19.44.35229.0。CMake configure/generate成功、Ninja 29/29、Clipvionyx.exeリンク成功（23/29）。
+- CTest 25/27成功（93%、26.14秒）。11 core_original_store FAILED 0.12秒: "No mapping for the Unicode character exists in the target multi-byte code page."。24 runtime_isolated FAILED 14.65秒: "1023 x 984 DPI 144 print 1" が反復。ログだけでは後者の失敗条件は特定不能。clipboard_formats、external_media、inbound_local_files はPASS。core_scaleはBATで従来どおり除外。
+- BUILD.batはCTest失敗で終了（compile exit 9）。最終Runtimeフォルダ・ZIPは未生成。出力先の仕様変更ではない。利用者は今回の追加機能の実機テストを見送ると明示。v0.13.0の受入/Stable扱い禁止。旧版と実履歴を保持。生成途中EXEでの常用やテスト回避を求めない。
+
+## P0 修正・恒久対策
+- tests/core/main.cpp の originalStore にある fs::path(dir)/... の狭文字列変換（dirはUTF-8、日本語＋絵文字の合成📎を含む）が有力候補。既存のUTF-8→u8string/native path変換と比較し、例外発生箇所を確認。テストだけか製品側も影響するか分離し、原本保存、書出し、バックアップ/復元、画像棚、受信、SQLite、ファイルI/O全体の文字コード境界を横断監査。Windows ANSIコードページ依存の狭文字列path構築やstring()を安易に使わず、UTF-8/native wide変換を統一。日本語・絵文字・空白・補助平面文字を含むパスの往復/再起動/復元/原本ハッシュ一致を回帰試験。テストのUnicodeを除去して通すことは禁止。原因確定は再現/修正後の試験で行う。
+- runtime_isolated: tests/windows/runtime.cpp、現行UIの配置/コマンドID/描画/操作、追加取り込みボタンや定型管理による座標/状態変化、タイムアウト等を比較調査。DPI144（150%）は観測条件であり原因とは断定しない。失敗したassert/ステップ、期待/実測、画面状態、子プロセス終了、時間を識別できる診断を追加。100/125/150/200%と狭幅で再現可能なテストを整備。実際の製品回帰なら製品を修正、試験前提の陳腐化なら根拠を示して試験を更新。無条件リトライ/タイムアウト延長/テスト削除やスキップで隠さない。
+- Windows正式MSVC x64環境が利用可能ならBUILD.batから全27件＋新規テストを通し、最終Runtimeフォルダ/ZIP・内容・SHAを確認。利用不可なら明記し、静的監査/交差コンパイル/Linux回帰/独立レビューを最大限実施。Windows PASSを捏造しない。次回納品には実機で一度のビルドで判定できる診断と確認手順を添付。
+
+## 同時に進める新規実装（修正だけの納品を避ける）
+- P1: 既存段階4へ進める候補としてポータブルバックアップの世代管理を優先。最新ロードマップと既存実装を確認し未実装部分のみ。複数世代の一覧（日時/容量/状態）、明示バックアップ作成、選択世代から別フォルダ復元、保持数/容量の任意設定。既存バックアップ/復元互換。通常履歴・原本BLOB・画像ファイル・画像定型索引/順序・定型文/設定の整合、検証済み世代を新規作成完了まで保護、失敗時に旧世代を削除しない。自動常駐走査や大容量コピーを増やさない。削除/上書きは安全な明示操作。原本保護/異常終了/容量不足/ロック/破損/Unicodeパス/別フォルダ復元を試験。設計上依存関係が未解決なら段階2/3の未完機能を優先し根拠を報告。
+- P1: 画像形式の包括対応は未完。ROUND13-IMAGE-MATRIX.md を起点に、OS依存WebP/AVIF/HEIF、限定SVG/DIB、アニメ表示・多頁切替、出力形式等の残件を調査/実装可能範囲で進める。原本と静止プレビューの分離を保持し、一般形式の対応範囲と制限を明示。信頼できる固定コーデック/ライセンス/ポータブル/必要時ロード/依存サイズを評価。外部送信なし、大型/有料依存は承認まで保留。形式別fixtureで開発側が網羅検証。全形式完全対応と誤記しない。
+- P1/P2: 横断選択残件、Paco研究、一般翻訳調査を継続。定型パスワード/TOTPは既存段階4の独立した安全設計・レビュー・利用者承認が必要な将来要件で、今回の優先実装にはしない。Clibor移行不要、ブラウザ連携対象外。全件一括実装を強制しないが、修正と意味のある新規機能をまとめて納品し、阻害時は統括へ報告。
+- P0回帰: 即時保存・軽量常駐・ポータブル・36キー・通常/一時履歴・OCR・検索・正逆連結・画像編集・画像定型・定型文グループ・D&D連続受付・カレンダー。原本容量算入/削除連動/バックアップ互換。前回Linux23/23はWindowsの合格根拠にしない。
+
+## 完成・検証・納品
+独立レビュー、既知FAIL修正、Windows実機/MSVC/WIC/Explorer/OLE/IME/DPI/実クリップボード/常駐CPU・WS/耐久を可能な環境で検証。未実施はUNVERIFIED。完全BuildKit・SHA-256・版管理・単一版付きルート・従来出力先維持。利用者の実機テスト負担削減を優先し修正だけの小刻み納品を避ける。Stable/正式Releaseは所有者承認後。GitHub Actions全面禁止。今回は指示書のみ、統括開始指示待ち。実装・ビルド・リリース・進行中開発への介入なし。
+
+---
+
 # 最新フェーズ指示 — v0.12.0 Preview / 2026-12-18 JST
 
 基準 dots/clip-r12-20261218 @ 0fa822d962eba72b4df3ad16eb2245021001e5c8、配布ソース 15dbb2aa6122e15ecc8a0162ec6c3cc994d0c027。開始時に最新HEAD、AI-Development-Bridge最新main、AGENTS/HANDOVER/DESIGN-INTENT/ROADMAP/STATUS/TEST-PLAN、担当と競合を再照合。管理枝は実装起点ではない。旧節の未完要求・対象外条件を継承。
