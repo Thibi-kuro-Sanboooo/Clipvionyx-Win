@@ -1,5 +1,6 @@
 #include "worker.hpp"
 #include "incoming.hpp"
+#include "bmp_output.hpp"
 #include <clipvionyx/core/ram_search.hpp>
 #include "shortcut.hpp"
 #include <clipvionyx/core/ocr_index.hpp>
@@ -275,7 +276,7 @@ public:
                                       dayEnd ? dayStart : period ? now() - period * 86400000LL : 0,
                                       minChars, order,
                                       tab == 3 ? Id(pages[tab].size() * 36)
-                                               : 0, strictSearch, dayEnd}](Store &db) {
+                                               : 0, strictSearch, dayEnd,snippetGroup}](Store &db) {
           std::vector<Entry> entries;
           bool ok = false;
           if (tab == 3) {
@@ -465,6 +466,9 @@ public:
       }
       return;
     }
+    if(mode==3&&tab==3){pendingSnippetDelete=Snippet{entry.id,utf8(entry.group),utf8(entry.title),utf8(entry.note)};
+      toolPage=20;p.options={{L"キャンセル",L"削除しません"},{L"この定型文を削除",entry.title}};
+      p.form(6,L"削除の確認：定型文１件");return;}
     if (mode == 5 && tab == 3) {
       command(53);
       return;

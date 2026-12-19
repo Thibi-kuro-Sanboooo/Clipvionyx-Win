@@ -19,7 +19,7 @@ enum class FileType { unknown, file, folder };
 struct Original {std::string ext;std::uint32_t frames;std::vector<std::uint8_t> bytes;};
 inline const wchar_t* clipboard_name(std::string_view ext){
  if(ext=="png")return L"PNG";if(ext=="apng")return L"image/apng";if(ext=="jpg")return L"image/jpeg";if(ext=="gif")return L"GIF";
- if(ext=="webp")return L"image/webp";if(ext=="tif")return L"image/tiff";if(ext=="bmp")return L"image/bmp";if(ext=="dib")return L"image/x-dib";
+ if(ext=="svg")return L"image/svg+xml";if(ext=="webp")return L"image/webp";if(ext=="tif")return L"image/tiff";if(ext=="bmp")return L"image/bmp";if(ext=="dib")return L"image/x-dib";
  if(ext=="ico")return L"image/x-icon";if(ext=="heic")return L"image/heic";if(ext=="avif")return L"image/avif";return nullptr;
 }
 struct Image {
@@ -77,7 +77,8 @@ struct Query {
   int snippet_order = 0;
   Id offset = 0;
   bool strict_search = false;
-  Millis until = 0; // exclusive; zero means unbounded
+  Millis until = 0;
+  std::optional<std::string> snippet_group{}; // exclusive; zero means unbounded
 };
 struct Row {
   Id id;
@@ -125,6 +126,8 @@ public:
   virtual Result<std::vector<Snippet>> snippets(const Query &) = 0;
   virtual Ack save(const Snippet &) = 0;
   virtual Ack erase_snippet(Id) = 0;
+  virtual Ack erase_unchanged(const Snippet&) = 0;
+  virtual Ack move_snippet(Id, const std::string& group, bool up) = 0;
   virtual Result<Limits> limits() = 0;
   virtual Ack configure(const Limits &) = 0;
   virtual Result<Usage> usage() = 0;

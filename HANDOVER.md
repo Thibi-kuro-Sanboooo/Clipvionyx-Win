@@ -1,5 +1,8 @@
 # HANDOVER — Clipvionyx-Win
 
+v0.13.0 Preview: 通常履歴の「取り込み」、原形式保存、時系列画像を黙って静止画化しない再利用、定型文グループ操作。対象形式別の前提・未対応・Windows受入手順は [原本/形式対応表](docs/ROUND13-IMAGE-MATRIX.md)。
+
+
 0.12.0 Preview。現行ビルド手順はBUILDING.md、受入手順はdocs/ROUND12-ACCEPTANCE.md。実使用データではなく、空の別フォルダーと合成画像で試す。
 
 ## v0.11.0 Preview

@@ -49,7 +49,7 @@ inline bool sameFile(std::uint32_t vol1,std::uint32_t hi1,std::uint32_t lo1,
                      std::uint32_t vol2,std::uint32_t hi2,std::uint32_t lo2) {
  return (hi1||lo1)&&vol1==vol2&&hi1==hi2&&lo1==lo2;
 }
-enum class Type { metadata, png, jpeg, bmp, dib, gif, tiff, ico, webp, avif, heif, unsupportedImage };
+enum class Type { metadata, png, jpeg, bmp, dib, gif, tiff, ico, webp, avif, heif, svg, unsupportedImage };
 inline Type type(std::wstring_view name) {
   auto dot=name.rfind(L'.');
   if(dot==name.npos)return Type::metadata;
@@ -61,6 +61,7 @@ inline Type type(std::wstring_view name) {
   if(asciiEqual(ext,L".tif")||asciiEqual(ext,L".tiff"))return Type::tiff;if(asciiEqual(ext,L".ico"))return Type::ico;
   if(asciiEqual(ext,L".webp"))return Type::webp;if(asciiEqual(ext,L".avif"))return Type::avif;
   if(asciiEqual(ext,L".heic")||asciiEqual(ext,L".heif"))return Type::heif;
+  if(asciiEqual(ext,L".svg"))return Type::svg;
   for(auto e:{L".jxr",L".tif",L".tiff",L".dib",L".webp",L".avif",L".heic",L".heif",L".svg",L".svgz",L".ico",L".cur",L".jfif",L".jxl",L".apng",L".jp2",L".psd",L".raw",L".dng",L".tga",L".emf",L".wmf"})if(asciiEqual(ext,e))return Type::unsupportedImage;
   return Type::metadata;
 }

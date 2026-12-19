@@ -267,9 +267,11 @@ Image Library::thumb(Store &db, Id id) {
               parse_image({data.data() + 14, data.size() - 14}, Encoding::dib))
         return *im;
   }
-  auto row = db.read(id);
-  require(row.index() == 1, Error::io);
-  auto miniature = raster(std::get<Image>(std::get<1>(row).payload), 176);
+  // Do not fetch 16 MiB encoded originals just to generate a thumbnail.
+  auto fmt=key.ends_with(".png")?Encoding::png:Encoding::dib;
+  auto verifiedBytes=get(key,fmt);auto display=parse_image(verifiedBytes,fmt);
+  require(display.has_value(),Error::corrupt);
+  auto miniature=raster(*display,176);
   atomic_save(path, disk(miniature), true);
   return miniature;
 }

@@ -241,6 +241,7 @@ bool Panel::render(HDC dc, int w, int h) {
     button(W - 130, 54, 112, 90,
            !ocrOrigin.empty() ? L"OCR に戻る" :
            page == ui::Workspace::shortcut ? L"設定に戻る" :
+           page == ui::Workspace::dropReport ? L"取り込みに戻る" :
            page == ui::Workspace::calendar ? L"絞り込みに戻る" :
            page == ui::Workspace::shelfEdit || page == ui::Workspace::shelfFilter ? L"画像定型に戻る" :
            page == ui::Workspace::consent ? L"OCR 設定へ" :
@@ -280,7 +281,7 @@ bool Panel::render(HDC dc, int w, int h) {
         }
       }
       const wchar_t *actions[] = {L"元に戻す", L"サイズ変更", L"画像コピー", L"別保存…",
-                                  L"詳細で確認", L"数値で編集", L"PNG 出力", L"JPEG 品質…"};
+                                  L"詳細で確認", L"数値で編集", L"静止PNG出力", L"静止JPEG品質…"};
       for (int j=0; j<8; ++j) {
         auto b=grid.action(j%4,4,j/4);
         button(b.x,b.y,b.w,130+j,actions[j],j==3);
@@ -581,7 +582,7 @@ bool Panel::render(HDC dc, int w, int h) {
                   {2, L"ピン切替"},
                   {3, L"削除"}});
       if (tab == 3)
-        bar(1, {{55, L"並び替え"}, {68, L"画像定型"}, {59, L"ツール"}});
+        bar(1, {{55, L"並び替え"}, {190,L"グループ"}, {68, L"画像定型"}, {59, L"ツール"}});
       else if (tab == 0)
         bar(1, {{54, L"絞り込み"},
                   {56, L"複数選択"},

@@ -109,6 +109,7 @@ public:
       : path(std::move(p)), pictures(adapter), conn(initialize(path)),
         db(conn.get()) {
     registerSearch(db);
+    exec(db,"CREATE TABLE IF NOT EXISTS snippet_positions(event INTEGER PRIMARY KEY REFERENCES snippets ON DELETE CASCADE,pos INTEGER NOT NULL) STRICT");
     exec(db,"CREATE TABLE IF NOT EXISTS imported_originals(event INTEGER PRIMARY KEY REFERENCES history ON DELETE CASCADE,ext TEXT NOT NULL,frames INTEGER NOT NULL,raw BLOB NOT NULL,checksum INTEGER NOT NULL) STRICT");
     if (pictures)
       upgrade(db, path, *pictures);
@@ -392,16 +393,17 @@ public:
   Result<std::vector<Snippet>> snippets(const Query &q) override {
     return guard([&] {
       validate(q);
-      std::string sql = "SELECT id,category,name,body FROM snippets WHERE id<=?1 AND ";
+      std::string sql = "SELECT id,category,name,body FROM snippets WHERE (?5=0 OR category=?6) AND id<=?1 AND ";
       sql += q.strict_search ? "(?2='' OR instr(category,?2) OR instr(name,?2) OR instr(body,?2)) ORDER BY "
                              : "(?2='' OR clip_match(category,?2) OR clip_match(name,?2) OR clip_match(body,?2)) ORDER BY ";
       if (q.snippet_order == 1)
         sql += "name COLLATE NOCASE,";
       if (q.snippet_order == 2)
         sql += "category COLLATE NOCASE,name COLLATE NOCASE,";
+      if(q.snippet_order==3)sql+="category COLLATE BINARY,COALESCE((SELECT pos FROM snippet_positions WHERE event=snippets.id),-id),";
       sql += "id DESC LIMIT ?3 OFFSET ?4";
       Statement s(db, sql.c_str(), q.before ? q.before - 1 : INT64_MAX,
-                  q.contains, q.limit, q.offset);
+                  q.contains, q.limit, q.offset, Id(q.snippet_group.has_value()),q.snippet_group.value_or(""));
       std::vector<Snippet> rows;
       while (s.next())
         rows.push_back({s.num(), s.str(1), s.str(2), s.str(3)});
@@ -423,6 +425,19 @@ public:
           s.name, s.text);
       return sqlite3_last_insert_rowid(db);
     });
+  }
+  Ack erase_unchanged(const Snippet& target) override {
+    return write([&]{run(db,"DELETE FROM snippets WHERE id=? AND category=? AND name=? AND body=?",target.id,target.group,target.name,target.text);
+      changed(target.id);return target.id;});
+  }
+  Ack move_snippet(Id id,const std::string& group,bool up) override {
+    return write([&]{require(id>0);utf8(group);Statement row(db,"SELECT coalesce(p.pos,-s.id) FROM snippets s LEFT JOIN snippet_positions p ON p.event=s.id WHERE s.id=? AND s.category=?",id,group);
+      require(row.next(),Error::missing);const Id pos=row.num();
+      std::string sel="SELECT s.id,coalesce(p.pos,-s.id) as o FROM snippets s LEFT JOIN snippet_positions p ON p.event=s.id WHERE s.category=? AND coalesce(p.pos,-s.id)";
+      sel+=up?"<? ORDER BY o DESC LIMIT 1":">? ORDER BY o LIMIT 1";
+      Statement adj(db,sel.c_str(),group,pos);require(adj.next(),Error::missing);const Id other=adj.num(),newPos=adj.num(1);
+      const char* sql="INSERT INTO snippet_positions(event,pos) VALUES(?,?) ON CONFLICT(event) DO UPDATE SET pos=excluded.pos";
+      run(db,sql,id,newPos);run(db,sql,other,pos);return id;});
   }
   Ack erase_snippet(Id id) override {
     return write([&] {

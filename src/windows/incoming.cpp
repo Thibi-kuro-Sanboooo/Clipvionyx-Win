@@ -1,5 +1,7 @@
 #include "incoming.hpp"
 #include "image_identity.hpp"
+#include "rect_svg.hpp"
+#include "orientation.hpp"
 #include "../core/database.hpp"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -126,6 +128,12 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
          GetFileSizeEx(binary.h,&length)&&length.QuadPart>=0&&
          std::uint64_t(length.QuadPart)==size,Error::denied);
  DWORD got{};Bytes bytes(size,0);require(ReadFile(binary.h,bytes.data(),DWORD(size),&got,nullptr)&&got==size,Error::io);
+ if(kind==pol::Type::svg){rect_svg::Drawing d;try{d=rect_svg::Reader({reinterpret_cast<const char*>(bytes.data()),bytes.size()}).read();}catch(const std::invalid_argument&){throw Failure{Error::unsupported};}
+   require(pol::fits(bytes.size()+40+uint64_t(d.width)*d.height*4,used),Error::full);auto im=dib32(d.width,d.height);
+   for(auto t:d.tiles){if(cancelled&&cancelled())throw Failure{Error::denied};for(unsigned y=t.y;y<t.y+t.h;y++)for(unsigned x=t.x;x<t.x+t.w;x++){auto o=40+4*(size_t(y)*d.width+x);im.bytes[o]=BYTE(t.rgb);im.bytes[o+1]=BYTE(t.rgb>>8);im.bytes[o+2]=BYTE(t.rgb>>16);im.bytes[o+3]=255;}}
+   auto png=encodeImportPng(std::move(im));auto display=parse_image(png,Encoding::png);require(display&&pol::fits(png.size()+bytes.size(),used),Error::full);
+   display->original=std::make_shared<Original>(Original{"svg",1,std::move(bytes)});return std::move(*display);
+ }
  image_id::Info desc;try{desc=image_id::identify(kind,bytes);}catch(const std::invalid_argument&){throw Failure{Error::invalid};}
  const CLSID* cls=nullptr;Bytes wrapped;
  switch(kind){
@@ -143,6 +151,7 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
  check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&fac)));check(fac->CreateStream(&stream));check(stream->InitializeFromMemory(in.data(),DWORD(in.size())));
  check(CoCreateInstance(*cls,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dec)));check(dec->Initialize(stream.Get(),WICDecodeMetadataCacheOnDemand));
  UINT count=0;check(dec->GetFrameCount(&count));require(count&&count<=256,Error::full);unsigned frames=std::max(count,desc.frames);
+ if(kind==pol::Type::gif||kind==pol::Type::tiff||kind==pol::Type::ico)require(count==desc.frames,Error::unsupported);
  if(kind==pol::Type::gif)require(uint64_t(image_id::get(bytes,6,2))*image_id::get(bytes,8,2)*frames<=32000000,Error::full);
  uint64_t total=0;Image display{};
  for(UINT i=0;i<count;i++){if(cancelled&&cancelled())throw Failure{Error::denied};ComPtr<IWICBitmapFrameDecode> frame;ComPtr<IWICFormatConverter> cv;
@@ -150,7 +159,14 @@ Payload readOne(const std::wstring& p,std::uint64_t used,const std::function<boo
  require(total<=32000000&&pol::fits(bytes.size()+wrapped.size()+display.bytes.size()+40+uint64_t(w)*h*4,used),Error::full);
  auto decoded=dib32(w,h);check(fac->CreateFormatConverter(&cv));check(cv->Initialize(frame.Get(),GUID_WICPixelFormat32bppBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom));
  check(cv->CopyPixels(nullptr,w*4,w*h*4,decoded.bytes.data()+40));
- if(i==0){if(kind==pol::Type::png&&std::string_view(desc.ext)=="png"){auto im=parse_image(bytes,Encoding::png);require(im&&im->width==w&&im->height==h,Error::invalid);display=std::move(*im);}
+ if(i==0){if(kind==pol::Type::jpeg||kind==pol::Type::tiff){
+    ComPtr<IWICMetadataQueryReader> reader;
+    if(SUCCEEDED(frame->GetMetadataQueryReader(&reader))){PROPVARIANT v{};auto key=kind==pol::Type::jpeg?L"/app1/ifd/{ushort=274}":L"/ifd/{ushort=274}";
+      if(SUCCEEDED(reader->GetMetadataByName(key,&v))){unsigned t=v.vt==VT_UI2?v.uiVal:v.vt==VT_UI4?v.ulVal:1;
+        if(t>=2&&t<=8){require(pol::fits(bytes.size()+2*decoded.bytes.size(),used),Error::full);decoded=orient_display(std::move(decoded),t);w=decoded.width;h=decoded.height;}}
+      PropVariantClear(&v);}
+  }
+  if(kind==pol::Type::png&&std::string_view(desc.ext)=="png"){auto im=parse_image(bytes,Encoding::png);require(im&&im->width==w&&im->height==h,Error::invalid);display=std::move(*im);}
  else if(kind==pol::Type::jpeg)display=std::move(decoded);
  else{auto data=encodeImportPng(std::move(decoded));auto im=parse_image(data,Encoding::png);require(im&&im->width==w&&im->height==h,Error::invalid);display=std::move(*im);}}}
  require(pol::fits(bytes.size()+display.bytes.size(),used),Error::full);
@@ -174,7 +190,7 @@ Batch prepare(const std::vector<std::wstring>& paths,const std::function<bool()>
   try {
    Identity id{};auto entry=readOne(p,used,cancelled,ids,id);ids.push_back(id);
    if(auto im=std::get_if<Image>(&entry)){used+=im->bytes.size()+im->original->bytes.size();++b.images;}else ++b.metadata;
-   b.preview.push_back({name,std::holds_alternative<Image>(entry)?L"原形式を保存 / "+std::to_wstring(std::get<Image>(entry).original->frames)+L"面・画面表示は先頭面":L"パス情報のみ → ファイル履歴"});
+   b.preview.push_back({name,std::holds_alternative<Image>(entry)?L"原形式を保存 / "+std::to_wstring(std::get<Image>(entry).original->frames)+L"面・画面表示は先頭面":L"パス情報のみ → ファイル履歴",true});
    b.entries.push_back(std::move(entry));
   } catch(const Duplicate&){duplicate();}
   catch(const MissingCodec&){++b.skipped;++b.missingCodecs;b.preview.push_back({name,L"保存しません：Windowsの画像デコーダーがありません"});}

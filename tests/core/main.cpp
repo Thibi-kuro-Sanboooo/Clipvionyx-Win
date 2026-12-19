@@ -173,6 +173,41 @@ void dropStore(const std::string& dir) {
  auto e=ok(db->read(im.id));CHECK(e.origin==Origin::drop&&e.sequence==0&&std::get<Image>(e.payload).bytes==orig.bytes);
  auto files=std::get<Files>(ok(db->read(ix.id)).payload);CHECK(files.items[0].path==location&&files.items[0].size==54321&&files.operation==Operation::unknown);
 }
+void snippetOrder(const std::string& dir) {
+ auto db=ok(open_store(dir));auto add=[&](auto g,auto t){return ok(db->save({0,g,t,t})).id;};
+ auto a=add("a","first"),b=add("a","second"),c=add("b","third");auto no=add("","ungrouped");
+ Query q;q.snippet_order=3;q.snippet_group="a";auto list=[&]{return ok(db->snippets(q));};
+ CHECK(list().size()==2&&list()[0].id==b);ok(db->move_snippet(a,"a",true));
+ CHECK(list()[0].id==a&&list()[1].id==b);CHECK(failed(db->move_snippet(a,"b",true),Error::missing));
+ CHECK(failed(db->move_snippet(a,"a",true),Error::missing));
+ db.reset();db=ok(open_store(dir));CHECK(list()[0].id==a);
+ auto snapshot=list()[0];ok(db->save({a,"a","new","new"}));CHECK(failed(db->erase_unchanged(snapshot),Error::missing));
+ ok(db->erase_unchanged(list()[0]));CHECK(list().size()==1&&list()[0].id==b);
+ q.snippet_group="";CHECK(list().size()==1&&list()[0].id==no);
+ q.snippet_group="b";CHECK(list().size()==1&&list()[0].id==c);
+}
+void originalStore(const std::string& dir) {
+ using namespace clipvionyx::detail;
+ auto db=ok(open_store(dir));std::vector<Id> ids;std::vector<Bytes> payloads;
+ for(auto name:{"two.apng","two.webp","two.gif","two.tiff"}){
+   std::ifstream f(fs::path(R13_FIXTURES)/name,std::ios::binary);CHECK(f.good());Bytes raw(std::istreambuf_iterator<char>(f),{});
+   auto im=dib(1,32,24);auto ext=std::string(name).substr(4);if(ext=="tiff")ext="tif";
+   im.original=std::make_shared<Original>(Original{ext,2,raw});
+   ids.push_back(ok(db->append({1,0,"Synthetic",Origin::drop,im})).id);payloads.push_back(raw);
+   CHECK(failed(db->append({1,0,"No",Origin::edited,im}),Error::invalid));
+ }
+ db.reset();db=ok(open_store(dir));ok(snapshot(dir,CopyMode::backup));ok(snapshot(dir,CopyMode::restore));
+ auto fresh=ok(open_store(dir+"/restored"));
+ for(auto inst:{db.get(),fresh.get()})for(size_t n=0;n<ids.size();n++){
+   auto im=std::get<Image>(ok(inst->read(ids[n])).payload);CHECK(im.original&&im.original->frames==2&&im.original->bytes==payloads[n]);
+ }
+ ok(db->erase(ids[0]));auto conn=connect(fs::path(dir)/"clipboard.db",SQLITE_OPEN_READWRITE);
+ CHECK(!scalar(conn.get(),"SELECT count(*) FROM imported_originals WHERE event=?",ids[0]));
+ run(conn.get(),"UPDATE imported_originals SET checksum=checksum+1 WHERE event=?",ids[1]);
+ CHECK(failed(db->read(ids[1]),Error::corrupt));
+ auto archive=connect(fs::path(dir)/"backup"/"clipboard.db",SQLITE_OPEN_READWRITE);run(archive.get(),"UPDATE imported_originals SET frames=0 WHERE event=?",ids[1]);
+ CHECK(guard([&]{verifySources(archive.get());return 0;}).index()==0);
+}
 void textBatchSuite(const std::string &dir) {
   using namespace clipvionyx::ui;
   auto db=ok(open_store(dir));
@@ -288,6 +323,10 @@ int main(int argc, char **argv) {
       scale(path(dir));
     else if (suite == "calendar_store")
       calendarStore(path(dir));
+    else if (suite == "snippet_order")
+      snippetOrder(path(dir));
+    else if (suite == "original_store")
+      originalStore(path(dir));
     else if (suite == "drop_store")
       dropStore(path(dir));
     else if (suite == "text_batch")

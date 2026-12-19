@@ -26,8 +26,21 @@ inline Info identify(T t,B b){
  case T::jpeg:need(get(b,0,3,true)==0xffd8ff);return {"jpg"};
  case T::bmp:need(eq(b,0,"BM"));return {"bmp"};
  case T::dib:need(get(b,0,4)==40||get(b,0,4)==108||get(b,0,4)==124);return {"dib"};
- case T::gif:need(eq(b,0,"GIF89a")||eq(b,0,"GIF87a"));bound(get(b,6,2),get(b,8,2),1);return {"gif"};
- case T::tiff:need(get(b,0,4,true)==0x49492a00u||get(b,0,4,true)==0x4d4d002au);return {"tif"};
+ case T::gif:{
+  need(eq(b,0,"GIF89a")||eq(b,0,"GIF87a"));auto w=get(b,6,2),h=get(b,8,2);bound(w,h,1);need(b.size()>=13);size_t p=13;
+  auto palette=[&](unsigned f){if(f&128){size_t n=3u*(2u<<(f&7));need(p<=b.size()&&n<=b.size()-p);p+=n;}};
+  palette(b[10]);unsigned n=0;auto blocks=[&](){for(;;){auto k=get(b,p++,1);if(!k)break;need(k<=b.size()-p);p+=k;}};
+  while(p<b.size()){auto marker=b[p++];if(marker==0x3b){need(p==b.size()&&n);return {"gif",n};}
+    if(marker==0x21){get(b,p++,1);blocks();continue;}need(marker==0x2c&&b.size()-p>=9);
+    auto x=get(b,p,2),y=get(b,p+2,2),fw=get(b,p+4,2),fh=get(b,p+6,2);need(fw&&fh&&x+fw<=w&&y+fh<=h);bound(w,h,++n);
+    auto flags=b[p+8];p+=9;palette(flags);auto code=get(b,p++,1);need(code>=2&&code<=8);blocks();}
+  break;}
+ case T::tiff:{
+  auto sig=get(b,0,4,true);need(sig==0x49492a00u||sig==0x4d4d002au);bool be=sig==0x4d4d002au;
+  unsigned n=0;std::array<uint32_t,256> prev{};for(auto offset=get(b,4,4,be);offset;){
+    need(n<prev.size()&&offset>=8);for(unsigned i=0;i<n;i++)need(prev[i]!=offset);prev[n++]=offset;
+    auto count=get(b,offset,2,be);size_t next=size_t(offset)+2+12*size_t(count);offset=get(b,next,4,be);
+  }need(n>0);return {"tif",n};}
  case T::ico:need(get(b,0,4,true)==0x100);need(get(b,4,2)&&get(b,4,2)<=256);return {"ico",get(b,4,2)};
  case T::webp:{need(eq(b,0,"RIFF")&&eq(b,8,"WEBP")&&get(b,4,4)==b.size()-8);unsigned w=0,h=0,n=0;bool anim=false,head=false,still=false;
  for(size_t p=12;p<b.size();){need(b.size()-p>=8);auto len=get(b,p+4,4);need(len<=b.size()-p-8&&len+(len&1u)<=b.size()-p-8);

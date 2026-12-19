@@ -62,10 +62,25 @@ int main(){
    CHECK(std::get<Image>(fromRestore).bytes==owned.bytes);
    CHECK(publish((HWND)1,fromRestore));auto copied=capture((HWND)1,45,{});
    const auto copiedImage=std::get<Image>(std::get<Event>(copied).payload);
-   // GlobalSize may include allocator padding. Verify the original encoded prefix AND decoded pixels.
-   CHECK(copiedImage.format==Encoding::png&&copiedImage.bytes.size()>=owned.bytes.size()&&
-         std::equal(owned.bytes.begin(),owned.bytes.end(),copiedImage.bytes.begin())&&raster(copiedImage).bytes==rgb.bytes);
+   CHECK(copiedImage.format==Encoding::dib&&raster(copiedImage).bytes==rgb.bytes);
+   auto& retained=std::get<Image>(fromRestore);
+   CHECK(retained.original&&retained.original->bytes==bitmap);
+   auto rawHandle=fixture::get(RegisterClipboardFormatW(L"image/bmp"));CHECK(rawHandle);
+   auto* raw=static_cast<const BYTE*>(GlobalLock(rawHandle));CHECK(raw&&GlobalSize(rawHandle)>=bitmap.size()&&std::equal(bitmap.begin(),bitmap.end(),raw));GlobalUnlock(rawHandle);
    fixture::clear();restored=true;
  }
- CHECK(restored);db.reset();CoUninitialize();return 0;
+ CHECK(restored);db.reset();
+ for(auto f:{L"rotated.jpe",L"one.jfif",L"one.gif",L"two.apng",L"two.gif",L"two.tiff",L"multi.ico",L"one.webp",L"two.webp",L"one.avif",L"rect.svg",L"one.dib"}){
+   const auto fixturePath=fs::path(R13_FIXTURES)/f;CHECK(fs::is_regular_file(fixturePath));auto raw=load_file(fixturePath);
+   auto to=root/f;atomic_save(to,raw);auto a=incoming::prepare({to.wstring()});
+   bool optional=to.extension()==L".webp"||to.extension()==L".avif";
+   if(optional&&a.missingCodecs==1){CHECK(!a.images&&a.skipped==1);std::wcout<<f<<L": codec missing"<<std::endl;continue;}
+   CHECK(a.images==1&&!a.skipped);auto im=std::get<Image>(a.entries[0]);if(to.stem()==L"rotated")CHECK(im.width==24&&im.height==32);CHECK(im.original&&im.original->bytes==raw);
+   const bool multi=to.stem()==L"two"||to.stem()==L"multi";CHECK(im.original->frames==(multi?2u:1u));
+   fixture::clear();CHECK(publish((HWND)1,im));if(multi)CHECK(!fixture::available(CF_DIB)&&!fixture::available(CF_DIBV5));
+   fixture::clear();
+ }
+ fixture::owner=(HWND)1;CHECK(publish_exported_file((HWND)1,bmp.wstring(),45));
+ CHECK(std::get<Skip>(capture((HWND)1,45,{}))==Skip::ignored);fixture::clear();
+ CoUninitialize();return 0;
 }

@@ -7,7 +7,7 @@
 namespace clipvionyx::incoming {
 struct Batch {
  std::vector<Payload> entries;
- struct Preview {std::wstring name, detail;};
+ struct Preview {std::wstring name, detail;bool candidate=false;};
  std::vector<Preview> preview;
  unsigned duplicates{}, skipped{}, images{}, metadata{}, missingCodecs{};
 };

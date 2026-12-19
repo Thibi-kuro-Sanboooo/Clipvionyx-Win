@@ -1,8 +1,10 @@
 add_executable(core_test main.cpp)
 target_link_libraries(core_test PRIVATE clip_core clip_sqlite)
-foreach(suite functional scale extras faults policy collection calendar_store drop_store text_batch ocr_index search)
+foreach(suite snippet_order original_store functional scale extras faults policy collection calendar_store drop_store text_batch ocr_index search)
   add_test(NAME core_${suite} COMMAND core_test ${suite})
 endforeach()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME core_recovery COMMAND core_test recovery)
 endif()
+
+target_compile_definitions(core_test PRIVATE R13_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/r13")

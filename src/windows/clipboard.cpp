@@ -2,6 +2,7 @@
 #include <chrono>
 #include <filesystem>
 #include <shellapi.h>
+#include <shlobj.h>
 namespace clipvionyx {
 constexpr size_t maximum = 128u * 1024 * 1024;
 std::optional<Image> parse_image(std::span<const BYTE> b, Encoding enc) {
@@ -250,6 +251,17 @@ bool publish(HWND hwnd, const Payload &payload, DWORD *sequence, DWORD expected)
   }
   GlobalFree(mem);
   return false;
+}
+bool publish_exported_file(HWND hwnd,const std::wstring& path,DWORD expected) {
+  if(path.empty()||path.size()>32760||path.find(L'\0')!=path.npos)return false;
+  const auto size=sizeof(DROPFILES)+(path.size()+2)*sizeof(wchar_t);
+  auto mem=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,size);
+  auto dest=mem?static_cast<DROPFILES*>(GlobalLock(mem)):nullptr;
+  if(!dest){if(mem)GlobalFree(mem);return false;}
+  dest->pFiles=sizeof(DROPFILES);dest->fWide=TRUE;memcpy(dest+1,path.data(),path.size()*sizeof(wchar_t));
+  GlobalUnlock(mem);
+  if(OpenClipboard(hwnd)){Close close;if(expected==GetClipboardSequenceNumber()&&EmptyClipboard()&&SetClipboardData(CF_HDROP,mem))return true;}
+  GlobalFree(mem);return false;
 }
 Destination Destination::current() {
   Destination d;
